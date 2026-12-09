@@ -1,0 +1,77 @@
+<?php
+/**
+ * ClassicPress Manager: scheduled check. Run from the command line, e.g.
+ *
+ *   Windows Task Scheduler:  C:\xampp\php\php.exe L:\path\to\ClassicPressManager\check.php
+ *   Linux cron:              php /path/to/ClassicPressManager/check.php
+ *
+ * Checks every site, re-locks any managed site whose lock is broken or whose
+ * unlock period has ended, prints alerts, and emails them if alert_email is set.
+ * Prints nothing when all is well.
+ *
+ * @package ClassicPressManager
+ * @license GPL-2.0-or-later
+ */
+
+if ( 'cli' !== PHP_SAPI ) {
+	http_response_code( 403 );
+	exit( 'Run this from the command line.' );
+}
+
+require __DIR__ . '/lib/functions.php';
+
+if ( ! cpm_config( 'configured' ) ) {
+	fwrite( STDERR, "ClassicPress Manager isn't set up yet. Open it in a browser first.\n" );
+	exit( 1 );
+}
+
+$lines = array();
+foreach ( cpm_sites() as $id => $site ) {
+	try {
+		foreach ( cpm_refresh( $id ) as $alert ) {
+			$lines[] = $site['label'] . ': ' . $alert;
+		}
+		$site = cpm_sites()[ $id ];
+
+		// Optional: turn a managed site that became WordPress back into ClassicPress right away.
+		if ( ! empty( $site['managed'] ) && 'WordPress' === $site['status']['software'] && cpm_settings()['auto_reconvert'] ) {
+			$last = isset( $site['auto_convert_at'] ) ? (int) $site['auto_convert_at'] : 0;
+			if ( time() - $last < 3600 ) {
+				$lines[] = $site['label'] . ': still WordPress; an automatic conversion was already tried in the last hour, so waiting.';
+				continue;
+			}
+			$site['auto_convert_at'] = time();
+			cpm_save_site( $id, $site );
+			cpm_log( $site['label'] . ': turned into WordPress; converting back automatically' );
+			try {
+				cpm_install( $id );
+				$lines[] = $site['label'] . ': had turned into WordPress; converted back to ClassicPress and locked.';
+			} catch ( Exception $e ) {
+				$lines[] = $site['label'] . ': had turned into WordPress; automatic conversion FAILED: ' . $e->getMessage();
+				cpm_log( $site['label'] . ': automatic conversion failed: ' . $e->getMessage() );
+			}
+			continue;
+		}
+
+		$lock = $site['status']['lock'];
+		$expired_unlock = 'unlocked' !== $lock['state'] && 'unlocked' === $lock['guard'];
+		if ( ! empty( $site['managed'] ) && ( in_array( $lock['state'], array( 'partial', 'none' ), true ) || $expired_unlock ) ) {
+			cpm_call( $site, 'lock' );
+			cpm_refresh( $id );
+			$msg     = $expired_unlock ? 'unlock period ended; locked again.' : 'lock was broken; locked again.';
+			$lines[] = $site['label'] . ': ' . $msg;
+			cpm_log( $site['label'] . ': ' . $msg . ' (scheduled check)' );
+		}
+	} catch ( Exception $e ) {
+		$s          = cpm_sites()[ $id ];
+		$s['error'] = $e->getMessage();
+		cpm_save_site( $id, $s );
+		$lines[] = $site['label'] . ': could not check: ' . $e->getMessage();
+		cpm_log( $site['label'] . ': scheduled check failed: ' . $e->getMessage() );
+	}
+}
+
+if ( $lines ) {
+	echo implode( PHP_EOL, $lines ), PHP_EOL;
+	cpm_send_alerts( $lines );
+}

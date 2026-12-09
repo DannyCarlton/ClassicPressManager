@@ -1,0 +1,10 @@
+# ClassicPress Manager
+Options -Indexes
+DirectoryIndex index.php
+
+# Only index.php is meant to be opened in a browser.
+<FilesMatch "^(config|config\.sample|check)\.php$">
+	Require all denied
+</FilesMatch>
+RedirectMatch 403 /(data|lib|agent)(/|$)
+RedirectMatch 403 /\.git
