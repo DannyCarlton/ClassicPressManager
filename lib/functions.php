@@ -17,6 +17,9 @@ class CPM_Agent_Error extends RuntimeException {
 	public $agent_log = array();
 }
 
+/** A plugin update broke the site or cut it off (the old version was put back, or that was tried). */
+class CPM_Site_Broken extends RuntimeException {}
+
 require_once __DIR__ . '/store.php';
 
 /* ----------------------------------------------------------------------
@@ -688,8 +691,11 @@ function cpm_site_problem( array $site ) {
  * own updater; then the manager loads the home page and puts the old version back
  * if the site broke or stopped answering. Each step goes to the job record, so the
  * page shows it live. Returns the step log.
+ *
+ * As part of "Update all" ($batch_token set), the update joins that job: no job of its
+ * own, no list refresh, and its steps go to $batch_log.
  */
-function cpm_plugin_update( $id, $file ) {
+function cpm_plugin_update( $id, $file, $batch_token = null, &$batch_log = null ) {
 	$sites = cpm_sites();
 	$site  = $sites[ $id ];
 	$log   = array();
@@ -703,7 +709,7 @@ function cpm_plugin_update( $id, $file ) {
 			}
 		}
 	}
-	$token   = cpm_job_start( $id, 'plugin' );
+	$token   = $batch_token ? $batch_token : cpm_job_start( $id, 'plugin' );
 	$say     = function ( $text ) use ( $id, &$log ) {
 		$log[] = $text;
 		cpm_job_note( $id, $text );
@@ -734,7 +740,7 @@ function cpm_plugin_update( $id, $file ) {
 			// No clean answer: PHP on the site probably stopped part-way through.
 			$say( 'The site stopped answering during the update (' . $e->getMessage() . '). Putting the old version back.' );
 			$restore();
-			throw new RuntimeException( $name . ' didn\'t finish updating, so the old version was put back.' );
+			throw new CPM_Site_Broken( $name . ' didn\'t finish updating, so the old version was put back.' );
 		}
 		$log = array_merge( $log, $out['log'] );
 		$r   = $out['result'];
@@ -744,9 +750,16 @@ function cpm_plugin_update( $id, $file ) {
 		if ( $bad ) {
 			$say( 'After the update, ' . $bad . '. Putting ' . $r['name'] . ' ' . $r['old'] . ' back.' );
 			$restore();
-			throw new RuntimeException( $r['name'] . ' ' . $r['new'] . ' broke the site, so ' . $r['old'] . ' was put back.' );
+			throw new CPM_Site_Broken( $r['name'] . ' ' . $r['new'] . ' broke the site, so ' . $r['old'] . ' was put back.' );
 		}
 		$say( 'The site loads normally.' );
+		if ( $batch_token ) {
+			foreach ( $log as $line ) {
+				cpm_log( $site['label'] . ': ' . $line );
+			}
+			$batch_log = $log;
+			return $log;
+		}
 		cpm_job_note( $id, 'Refreshing the plugin list.' );
 		try {
 			cpm_plugins_refresh( $id );
@@ -761,8 +774,86 @@ function cpm_plugin_update( $id, $file ) {
 	} catch ( Exception $e ) {
 		$log = array_merge( $log, $e instanceof CPM_Agent_Error ? $e->agent_log : array() );
 		cpm_log( $site['label'] . ': update of ' . $name . ' stopped: ' . $e->getMessage() );
-		cpm_job_finish( $id, false, 'Stopped: ' . $e->getMessage(), $log );
+		if ( $batch_token ) {
+			$batch_log = $log;
+		} else {
+			cpm_job_finish( $id, false, 'Stopped: ' . $e->getMessage(), $log );
+		}
 		throw $e;
+	}
+}
+
+/**
+ * Update every plugin whose update fits the site, one at a time, with the same
+ * backup and home-page check as a single update. A plugin whose update fails cleanly
+ * (the agent put the old version back) is skipped and the rest go on; if an update
+ * breaks the site or cuts it off, the old version goes back and nothing more is updated.
+ * Returns the step log; throws when the run had to stop or any plugin failed.
+ */
+function cpm_plugin_update_all( $id ) {
+	$sites = cpm_sites();
+	$site  = $sites[ $id ];
+	$token = cpm_job_start( $id, 'plugin' );
+	$log   = array();
+	$done  = array();
+	$fail  = array();
+	try {
+		if ( ! cpm_agent_has_plugins( $site ) ) {
+			throw new RuntimeException( 'Updating plugins from here needs agent 1.2.0 or later on the site.' );
+		}
+		cpm_job_note( $id, 'Asking the site which plugin updates are available.' );
+		$report = cpm_plugins_refresh( $id );
+		$todo   = array();
+		foreach ( $report['plugins'] as $p ) {
+			if ( ! empty( $p['update']['ok'] ) ) {
+				$todo[] = $p;
+			}
+		}
+		$held = cpm_plugin_counts( $report )['held'];
+		if ( ! $todo ) {
+			cpm_job_finish( $id, true, 'Nothing to update' . ( $held ? ' (' . $held . ' held back because they don\'t fit this site)' : '' ) . '.', $log );
+			return $log;
+		}
+		$n = count( $todo );
+		cpm_job_note( $id, $n . ' update' . ( 1 === $n ? '' : 's' ) . ' to install, one at a time' . ( $held ? '; ' . $held . ' held back because they don\'t fit this site' : '' ) . '.' );
+		foreach ( $todo as $i => $p ) {
+			cpm_job_note( $id, 'Plugin ' . ( $i + 1 ) . ' of ' . $n . ': ' . $p['name'] . ' ' . $p['version'] . ' → ' . $p['update']['version'] . '.' );
+			$one = array();
+			try {
+				cpm_plugin_update( $id, $p['file'], $token, $one );
+				$done[] = $p['name'] . ' ' . $p['update']['version'];
+			} catch ( CPM_Agent_Error $e ) {
+				// The agent stopped cleanly and put the old version back itself; go on with the rest.
+				$fail[] = $p['name'] . ': ' . preg_replace( '/^Agent: /', '', $e->getMessage() );
+				cpm_job_note( $id, 'Skipped ' . $p['name'] . ': ' . preg_replace( '/^Agent: /', '', $e->getMessage() ) );
+			}
+			$log = array_merge( $log, array( '-- ' . $p['name'] . ' --' ), $one );
+		}
+		cpm_job_note( $id, 'Refreshing the plugin list.' );
+		try {
+			cpm_plugins_refresh( $id );
+		} catch ( Exception $e ) {
+			cpm_job_note( $id, 'Could not refresh the plugin list: ' . $e->getMessage() );
+		}
+		if ( $fail ) {
+			throw new RuntimeException( 'Updated ' . count( $done ) . ' of ' . $n . ' plugins. Not updated (old version kept): ' . implode( '; ', $fail ) );
+		}
+		cpm_job_finish( $id, true, 'Done: updated ' . $n . ' plugin' . ( 1 === $n ? '' : 's' ) . ', and the site loads normally.', $log );
+		return $log;
+	} catch ( Exception $e ) {
+		if ( $e instanceof CPM_Site_Broken || $e instanceof CPM_Cert_Error ) {
+			$msg = 'Stopped after ' . count( $done ) . ' update' . ( 1 === count( $done ) ? '' : 's' ) . ': ' . $e->getMessage() . ' The remaining plugins were not touched.';
+			try {
+				cpm_plugins_refresh( $id );
+			} catch ( Exception $ignore ) {
+				// The list refreshes at the next check.
+			}
+		} else {
+			$msg = ( $fail ? '' : 'Stopped: ' ) . $e->getMessage();
+		}
+		cpm_log( $site['label'] . ': update all plugins: ' . $msg );
+		cpm_job_finish( $id, false, $msg, $log );
+		throw new RuntimeException( $msg );
 	}
 }
 
