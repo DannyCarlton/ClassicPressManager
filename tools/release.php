@@ -10,8 +10,21 @@
  *                                    dist/classicpressmanager-<version>.zip and .zip.sig
  *   php tools/release.php verify F   Check a zip against lib/release-key.php.
  *
+ * Testing an update without publishing anything:
+ *   php tools/release.php test-install         Copy the manager (without git) to a folder
+ *                                              next to it, ClassicPressManager-test, that
+ *                                              uses your password, an empty data folder of
+ *                                              its own, and takes releases from dist/.
+ *   php tools/release.php build --as=1.3.0.1   A signed test release numbered 1.3.0.1;
+ *                                              the repo isn't changed. Open the test copy
+ *                                              and click Update manager.
+ *   ... build --as=1.3.0.2 --broken            Same, but the new version fails its
+ *                                              self-check, so the update must roll back.
+ *   Don't publish --as or --broken builds on GitHub.
+ *
  * Options: --key=PATH (private key file; default: .cpm-release.key in your user folder),
- *          --out=DIR (default: dist), --force (keygen: replace an existing key).
+ *          --out=DIR (default: dist), --dir=PATH (test-install folder),
+ *          --force (keygen: replace an existing key; test-install: replace the copy's files).
  *
  * Then on GitHub: create a release tagged v<version> and attach both files. Managers
  * offer it to their owners, check the signature with the public key they already
@@ -29,13 +42,15 @@ if ( 'cli' !== PHP_SAPI ) {
 $root = str_replace( '\\', '/', dirname( __DIR__ ) );
 $args = array_slice( $argv, 1 );
 $cmd  = '';
-$opt  = array( 'key' => '', 'out' => $root . '/dist', 'force' => false );
+$opt  = array( 'key' => '', 'out' => $root . '/dist', 'dir' => '', 'as' => '', 'force' => false, 'broken' => false );
 $rest = array();
 foreach ( $args as $a ) {
-	if ( preg_match( '/^--(key|out)=(.+)$/', $a, $m ) ) {
+	if ( preg_match( '/^--(key|out|dir|as)=(.+)$/', $a, $m ) ) {
 		$opt[ $m[1] ] = $m[2];
 	} elseif ( '--force' === $a ) {
 		$opt['force'] = true;
+	} elseif ( '--broken' === $a ) {
+		$opt['broken'] = true;
 	} elseif ( '' === $cmd ) {
 		$cmd = $a;
 	} else {
@@ -50,6 +65,39 @@ if ( '' === $opt['key'] ) {
 function rel_fail( $msg ) {
 	fwrite( STDERR, 'Error: ' . $msg . "\n" );
 	exit( 1 );
+}
+
+/**
+ * The files that make up a release, relative to $root: what git tracks plus new files git
+ * doesn't ignore (or every file when there's no git), minus config, data, dist and keys.
+ */
+function rel_files( $root ) {
+	$files = array();
+	$git   = is_dir( $root . '/.git' ) ? shell_exec( 'git -C ' . escapeshellarg( $root ) . ' ls-files -z --cached --others --exclude-standard' ) : null;
+	if ( is_string( $git ) && '' !== $git ) {
+		$files = array_filter( explode( "\0", $git ) );
+	} else {
+		$it = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS ) );
+		foreach ( $it as $f ) {
+			if ( $f->isFile() ) {
+				$files[] = str_replace( '\\', '/', substr( $f->getPathname(), strlen( $root ) + 1 ) );
+			}
+		}
+	}
+	$files[] = 'lib/release-key.php'; // always, even before it's committed
+	$keep    = array();
+	foreach ( array_unique( $files ) as $rel ) {
+		$rel = str_replace( '\\', '/', $rel );
+		if ( preg_match( '~^(\.git/|dist/|config\.php$|___config\.php$)~', $rel )
+			|| ( 0 === strpos( $rel, 'data/' ) && ! in_array( $rel, array( 'data/.htaccess', 'data/index.php' ), true ) )
+			|| preg_match( '/(\.sqlite(-wal|-shm)?|\.key)$/', $rel )
+			|| ! is_file( $root . '/' . $rel ) ) {
+			continue;
+		}
+		$keep[] = $rel;
+	}
+	sort( $keep );
+	return $keep;
 }
 
 if ( ! function_exists( 'sodium_crypto_sign_detached' ) ) {
@@ -104,36 +152,32 @@ switch ( $cmd ) {
 			echo "Note: the manager is $ver and the agent is $aver. That's allowed, but they usually match.\n";
 		}
 
-		// Which files: what git tracks (so stray local files stay out), or every file.
-		$files = array();
-		$git   = is_dir( $root . '/.git' ) ? shell_exec( 'git -C ' . escapeshellarg( $root ) . ' ls-files -z' ) : null;
-		if ( is_string( $git ) && '' !== $git ) {
-			$files = array_filter( explode( "\0", $git ) );
+		if ( is_dir( $root . '/.git' ) ) {
 			$dirty = trim( (string) shell_exec( 'git -C ' . escapeshellarg( $root ) . ' status --porcelain' ) );
-			if ( '' !== $dirty ) {
+			if ( '' !== $dirty && '' === $opt['as'] ) {
 				echo "Note: there are uncommitted changes. The release contains the files as they are on disk now:\n" . $dirty . "\n";
 			}
-		} else {
-			$it = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS ) );
-			foreach ( $it as $f ) {
-				if ( $f->isFile() ) {
-					$files[] = str_replace( '\\', '/', substr( $f->getPathname(), strlen( $root ) + 1 ) );
-				}
-			}
 		}
-		$files[] = 'lib/release-key.php'; // always, even before it's committed
-		$keep    = array();
-		foreach ( array_unique( $files ) as $rel ) {
-			$rel = str_replace( '\\', '/', $rel );
-			if ( preg_match( '~^(\.git/|dist/|config\.php$|___config\.php$)~', $rel )
-				|| ( 0 === strpos( $rel, 'data/' ) && ! in_array( $rel, array( 'data/.htaccess', 'data/index.php' ), true ) )
-				|| preg_match( '/\.sqlite(-wal|-shm)?$/', $rel )
-				|| ! is_file( $root . '/' . $rel ) ) {
-				continue;
+		$keep = rel_files( $root );
+
+		// A test build: a higher number (and optionally a self-check that fails), repo untouched.
+		$patched = null;
+		if ( '' !== $opt['as'] ) {
+			if ( ! preg_match( '/^\d+(\.\d+){1,3}$/', $opt['as'] ) || ! version_compare( $opt['as'], $ver, '>' ) ) {
+				rel_fail( '--as needs a version number higher than ' . $ver . ', such as ' . $ver . '.1' );
 			}
-			$keep[] = $rel;
+			$patched = str_replace( "'CPM_VERSION', '" . $ver . "'", "'CPM_VERSION', '" . $opt['as'] . "'", $fsrc );
+			if ( $patched === $fsrc ) {
+				rel_fail( 'Could not set the test version in lib/functions.php.' );
+			}
+			if ( $opt['broken'] ) {
+				$patched = preg_replace( "/(define\\(\\s*'CPM_VERSION'[^;]*;)/", "$1\n// TEST BUILD (--broken): fails the update self-check, so the update must roll back.\nif ( isset( \$_GET['selfcheck'] ) ) {\n\thttp_response_code( 500 );\n\texit( 'Broken test build' );\n}\n", $patched, 1 );
+			}
+			echo 'TEST BUILD ' . $opt['as'] . ( $opt['broken'] ? ' (broken on purpose)' : '' ) . " for a test install. Don't publish it on GitHub.\n";
+			$ver = $opt['as'];
+		} elseif ( $opt['broken'] ) {
+			rel_fail( '--broken only goes with --as (a test build).' );
 		}
-		sort( $keep );
 		foreach ( array( 'index.php', 'lib/functions.php', 'lib/update.php', 'lib/release-key.php', 'agent/cp-guard-agent/includes/class-cpga-core.php' ) as $must ) {
 			if ( ! in_array( $must, $keep, true ) ) {
 				rel_fail( 'The release would have no ' . $must . '.' );
@@ -150,15 +194,61 @@ switch ( $cmd ) {
 			rel_fail( 'Could not create ' . $zipfile );
 		}
 		foreach ( $keep as $rel ) {
-			$z->addFile( $root . '/' . $rel, 'ClassicPressManager/' . $rel );
+			if ( null !== $patched && 'lib/functions.php' === $rel ) {
+				$z->addFromString( 'ClassicPressManager/' . $rel, $patched );
+			} else {
+				$z->addFile( $root . '/' . $rel, 'ClassicPressManager/' . $rel );
+			}
 		}
 		$z->close();
 		$sig = base64_encode( sodium_crypto_sign_detached( (string) file_get_contents( $zipfile ), $secret ) );
 		file_put_contents( $zipfile . '.sig', $sig . "\n" );
 		echo 'Built ' . $zipfile . ' (' . count( $keep ) . ' files, ' . number_format( filesize( $zipfile ) / 1024 ) . " KB)\n";
 		echo 'Signed ' . $zipfile . ".sig\n\n";
-		echo "Next: on GitHub, create a release tagged v$ver and attach both files. With the GitHub CLI:\n";
-		echo "  gh release create v$ver \"$zipfile\" \"$zipfile.sig\" --title \"ClassicPress Manager $ver\" --notes \"...\"\n";
+		if ( null !== $patched ) {
+			echo "Next: open the test copy (see test-install) and click Update manager in the sidebar.\n";
+		} else {
+			echo "Next: on GitHub, create a release tagged v$ver and attach both files. With the GitHub CLI:\n";
+			echo "  gh release create v$ver \"$zipfile\" \"$zipfile.sig\" --title \"ClassicPress Manager $ver\" --notes \"...\"\n";
+		}
+		exit( 0 );
+
+	case 'test-install':
+		$dest = '' !== $opt['dir'] ? rtrim( str_replace( '\\', '/', $opt['dir'] ), '/' ) : dirname( $root ) . '/' . basename( $root ) . '-test';
+		if ( file_exists( $dest . '/.git' ) ) {
+			rel_fail( $dest . ' is a git checkout; pick another folder with --dir.' );
+		}
+		if ( is_dir( $dest ) && ! $opt['force'] ) {
+			rel_fail( $dest . ' already exists. Add --force to replace its files with the current ones (its data folder and settings are kept).' );
+		}
+		if ( ! is_file( $root . '/config.php' ) ) {
+			rel_fail( 'Set up this manager first (open it in a browser): the test copy takes its password and time zone from config.php.' );
+		}
+		$keep = rel_files( $root );
+		foreach ( $keep as $rel ) {
+			$to = $dest . '/' . $rel;
+			if ( ! is_dir( dirname( $to ) ) && ! mkdir( dirname( $to ), 0755, true ) ) {
+				rel_fail( 'Could not create ' . dirname( $to ) );
+			}
+			if ( ! copy( $root . '/' . $rel, $to ) ) {
+				rel_fail( 'Could not copy ' . $rel );
+			}
+		}
+		if ( ! is_file( $dest . '/config.php' ) ) {
+			$cfg                  = (array) include $root . '/config.php';
+			$cfg['storage']       = 'files';
+			$cfg['data_dir']      = $dest . '/data';
+			$cfg['sqlite_file']   = '';
+			$cfg['db']            = array( 'host' => 'localhost', 'port' => '', 'name' => '', 'user' => '', 'pass' => '', 'prefix' => 'cpm_' );
+			$cfg['update_source'] = $root . '/dist';
+			file_put_contents( $dest . '/config.php', "<?php\n// TEST COPY of ClassicPress Manager, made by tools/release.php test-install on " . date( 'Y-m-d H:i' ) . ".\n"
+				. "// Same password as the real manager; its own empty data folder; takes releases from\n// " . $root . "/dist instead of GitHub (update_source).\n"
+				. 'return ' . var_export( $cfg, true ) . ";\n" );
+		}
+		echo 'Test copy: ' . $dest . ' (' . count( $keep ) . " files)\n";
+		echo "  Open it in a browser at the address that matches this folder (next to the real manager's address,\n";
+		echo '  ending in /' . basename( $dest ) . "/) and log in with your usual manager password. It has no sites.\n";
+		echo '  It takes updates from ' . $root . "/dist. Make one with: php tools/release.php build --as=<higher version>\n";
 		exit( 0 );
 
 	case 'verify':
@@ -173,6 +263,6 @@ switch ( $cmd ) {
 		exit( $ok ? 0 : 1 );
 
 	default:
-		echo "Usage: php tools/release.php keygen | build | verify <zip>   (see the top of this file)\n";
+		echo "Usage: php tools/release.php keygen | build [--as=X [--broken]] | verify <zip> | test-install   (see the top of this file)\n";
 		exit( 1 );
 }

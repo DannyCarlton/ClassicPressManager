@@ -57,4 +57,9 @@ return array(
 	// Only change this for a fork that publishes its own signed releases; its
 	// lib/release-key.php must then hold that fork's public key.
 	'update_repo'   => 'DannyCarlton/ClassicPressManager',
+
+	// Testing only: a folder to take releases from instead of GitHub. tools/release.php
+	// test-install sets this on the test copy it makes; builds made with build --as land
+	// there. Signatures are checked exactly as for GitHub. Leave empty on a real manager.
+	'update_source' => '',
 ); 

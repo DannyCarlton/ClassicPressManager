@@ -573,7 +573,26 @@ foreach ( $sites as $s ) {
 	$count['alerts'] += empty( $s['alerts'] ) ? 0 : count( $s['alerts'] );
 }
 
-cpm_page_start( 'Sites', array( 'shell' => true, 'alerts' => $count['alerts'] ) );
+// Versions, shown in the sidebar: the latest ClassicPress release, and this manager with any newer release.
+$mrel     = null;
+$mrel_err = null;
+try {
+	$mrel = cpm_manager_release();
+} catch ( Exception $e ) {
+	$mrel_err = $e->getMessage();
+}
+$versions = array(
+	'release'  => $release,
+	'rel_err'  => $rel_err,
+	'mrel'     => $mrel,
+	'mrel_err' => $mrel_err,
+	'm_avail'  => cpm_manager_update_available( $mrel ),
+	'm_block'  => cpm_self_update_blocker(),
+	'git'      => file_exists( CPM_ROOT . '/.git' ),
+	'csrf'     => $csrf,
+);
+
+cpm_page_start( 'Sites', array( 'shell' => true, 'alerts' => $count['alerts'], 'versions' => $versions ) );
 ?>
 <div class="crumbs"><a href="./">ClassicPress Manager</a> / Sites</div>
 <div class="page-head">
@@ -601,58 +620,6 @@ cpm_page_start( 'Sites', array( 'shell' => true, 'alerts' => $count['alerts'] ) 
 	</div>
 <?php endforeach; ?>
 
-<section class="card release">
-	<?php if ( $release ) : ?>
-		<b>ClassicPress <?php echo h( $release['version'] ); ?></b> is the latest release<?php echo $release['wp'] ? ' (reports WordPress ' . h( $release['wp'] ) . ')' : ''; ?>.
-		<span class="muted">Checked <?php echo h( cpm_when( $release['checked'] ) ); ?>.</span>
-		<?php if ( $release['notes_url'] ) : ?><a href="<?php echo h( $release['notes_url'] ); ?>" target="_blank" rel="noopener">Release notes</a><?php endif; ?>
-	<?php else : ?>
-		<span class="bad"><?php echo h( $rel_err ); ?></span>
-	<?php endif; ?>
-	<form method="post" class="inline"><input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>"><button class="btn small" name="action" value="release">Check GitHub now</button></form>
-</section>
-
-<?php
-$mrel     = null;
-$mrel_err = null;
-try {
-	$mrel = cpm_manager_release();
-} catch ( Exception $e ) {
-	$mrel_err = $e->getMessage();
-}
-$m_avail = cpm_manager_update_available( $mrel );
-$m_block = cpm_self_update_blocker();
-?>
-<section class="card release<?php echo $m_avail ? ' mgr-new' : ''; ?>">
-	<b>ClassicPress Manager <?php echo h( CPM_VERSION ); ?></b>
-	<?php if ( $m_avail ) : ?>
-		<span class="warn"><b>Version <?php echo h( $mrel['version'] ); ?> is available.</b></span>
-		<?php if ( $mrel['url'] ) : ?><a href="<?php echo h( $mrel['url'] ); ?>" target="_blank" rel="noopener">Release notes</a><?php endif; ?>
-		<?php if ( $m_block ) : ?>
-			<span class="muted small"><?php echo h( $m_block ); ?></span>
-		<?php elseif ( '' === $mrel['zip'] || '' === $mrel['sig'] ) : ?>
-			<span class="muted small">It has no signed package attached, so it can&rsquo;t be installed from here.</span>
-		<?php else : ?>
-			<form method="post" class="inline js-job" data-action="manager_update" data-title="<?php echo h( 'Updating ClassicPress Manager to ' . $mrel['version'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Update ClassicPress Manager from ' . CPM_VERSION . ' to ' . $mrel['version'] . "?\n\nThe download is checked against the release key this manager trusts and every PHP file is checked for errors before anything changes. The current files are backed up; config.php and the data folder aren't touched. If the new version doesn't load, the old one goes back. Afterwards, sites offer Update agent if the agent changed." ) ); ?>);">
-				<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
-				<input type="hidden" name="site" value="manager">
-				<button class="btn small primary" name="action" value="manager_update">Update manager to <?php echo h( $mrel['version'] ); ?></button>
-			</form>
-		<?php endif; ?>
-		<?php if ( '' !== trim( (string) $mrel['notes'] ) ) : ?>
-			<details class="mgr-notes"><summary class="small">What&rsquo;s new</summary><pre class="log"><?php echo h( $mrel['notes'] ); ?></pre></details>
-		<?php endif; ?>
-	<?php elseif ( $mrel && $mrel['version'] ) : ?>
-		<span class="muted">is the latest release. Checked <?php echo h( cpm_when( $mrel['checked'] ) ); ?>.</span>
-	<?php elseif ( $mrel ) : ?>
-		<span class="muted">No release is published on GitHub yet (<?php echo h( cpm_update_repo() ); ?>). Checked <?php echo h( cpm_when( $mrel['checked'] ) ); ?>.</span>
-	<?php else : ?>
-		<span class="bad small"><?php echo h( $mrel_err ); ?></span>
-	<?php endif; ?>
-	<?php if ( $m_block && ! $m_avail && file_exists( CPM_ROOT . '/.git' ) ) : ?>
-		<span class="muted small">(git checkout: updates with git pull)</span>
-	<?php endif; ?>
-</section>
 
 <?php
 $net        = cpm_network();
@@ -1245,6 +1212,7 @@ function cpm_icon( $name ) {
 		'refresh'  => '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.2h-4.2"/>',
 		'search'   => '<circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.5 15.5 4 4"/>',
 		'toggle'   => '<path d="M14.5 6.5 9 12l5.5 5.5"/>',
+		'tag'      => '<path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1.4 1.4 0 0 1 0 2l-6.2 6.2a1.4 1.4 0 0 1-2 0z"/><circle cx="8" cy="8" r="1.3"/>',
 	);
 	return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
 		. ( isset( $paths[ $name ] ) ? $paths[ $name ] : '' ) . '</svg>';
@@ -1373,11 +1341,35 @@ details.card:not([open]){padding-bottom:0}
 details.card:not([open])>summary{margin-bottom:0;border-bottom:0;border-radius:var(--radius)}
 details.card:not([open])>summary::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8h8M8 4v8' stroke='%236b6475' stroke-width='1.7' stroke-linecap='round'/%3E%3C/svg%3E")}
 details.card>summary:hover::after{border-color:var(--cp-aqua)}
-.release{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.release b{color:var(--cp-violet)}
-.release.mgr-new{border-left:4px solid var(--warn)}
-.mgr-notes{flex-basis:100%}
-.mgr-notes summary{cursor:pointer;color:var(--cp-aqua)}
+/* Versions block in the menu */
+.side .vers{padding:10px 12px 8px;border-top:1px solid var(--chrome-line)}
+.side .ver{position:relative;display:flex;align-items:flex-start;gap:13px;padding:6px 10px;color:var(--chrome-ink);font-size:13px}
+.side .ver svg{width:18px;height:18px;flex:none;margin-top:2px;color:rgba(255,255,255,.5)}
+.side .ver .label{display:flex;flex-direction:column;min-width:0;line-height:1.35}
+.side .ver b{color:#fff;font-weight:600;white-space:nowrap}
+.side .ver small{font-size:11.5px;color:rgba(255,255,255,.55)}
+.side .ver small.warn{color:#f4c06a}
+.side .ver small.bad{color:#ff9a8c}
+.side .ver a,.side .ver-note a{color:var(--cp-aqua-light)}
+.side .ver .dot{position:absolute;left:24px;top:4px;width:9px;height:9px;border-radius:50%;background:#f4c06a;box-shadow:0 0 0 2px var(--chrome)}
+.side .ver-note{margin:2px 10px 6px 41px;font-size:11.5px;line-height:1.4;color:rgba(255,255,255,.6)}
+.side .ver-form{margin:4px 10px 4px 41px}
+.side .ver-form .btn{width:100%;justify-content:center}
+.side .btn.side-ghost{background:transparent;color:var(--chrome-ink);border-color:rgba(255,255,255,.2)}
+.side .btn.side-ghost:hover{color:#fff;border-color:var(--cp-aqua-light)}
+body.side-mini .side .vers{padding:8px 0}
+body.side-mini .side .ver{justify-content:center;padding:8px 0}
+body.side-mini .side .ver .dot{left:auto;right:20px}
+body.side-mini .side .ver-form{margin:4px 0;display:flex;justify-content:center}
+body.side-mini .side .ver-form.js-job{display:none}
+body.side-mini .side .ver-form .btn{width:auto;padding:6px}
+body.side-mini .side .ver-form .btn svg{margin:0}
+@media (max-width:900px){
+	body.side-mini .side .ver .label{display:flex}
+	body.side-mini .side .ver{justify-content:flex-start;padding:6px 10px}
+	body.side-mini .side .ver-form,body.side-mini .side .ver-form.js-job{display:block;margin:4px 10px 4px 41px}
+	body.side-mini .side .ver-form .btn{width:100%}
+}
 
 /* Sites table */
 .table-card{padding:0}
@@ -1548,6 +1540,62 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 		<a class="item" href="#protection" title="Protection settings"><?php echo cpm_icon( 'shield' ); ?><span class="label">Protection settings</span></a>
 		<a class="item" href="#log" title="Manager log"><?php echo cpm_icon( 'log' ); ?><span class="label">Manager log</span></a>
 	</nav>
+	<?php if ( ! empty( $opts['versions'] ) ) :
+		$v   = $opts['versions'];
+		$rel = $v['release'];
+		$mr  = $v['mrel'];
+		$tst = $mr && ! empty( $mr['local'] );
+		?>
+		<div class="vers">
+			<div class="section">Versions</div>
+			<div class="ver" title="<?php echo h( $rel ? 'Newest ClassicPress release on GitHub' . ( $rel['wp'] ? '; it reports WordPress ' . $rel['wp'] : '' ) . '. Checked ' . cpm_when( $rel['checked'] ) . '.' : (string) $v['rel_err'] ); ?>">
+				<?php echo cpm_icon( 'tag' ); ?>
+				<span class="label">
+					<?php if ( $rel ) : ?>
+						<b>ClassicPress <?php echo h( $rel['version'] ); ?></b>
+						<small>latest release<?php if ( $rel['notes_url'] ) : ?> &middot; <a href="<?php echo h( $rel['notes_url'] ); ?>" target="_blank" rel="noopener">notes</a><?php endif; ?></small>
+					<?php else : ?>
+						<b>ClassicPress</b><small class="bad">release check failed</small>
+					<?php endif; ?>
+				</span>
+			</div>
+			<div class="ver" title="<?php echo h( $mr ? 'This manager, and the newest release in ' . cpm_update_source_label() . ( ! empty( $mr['checked'] ) ? '. Checked ' . cpm_when( $mr['checked'] ) : '' ) . '.' : (string) $v['mrel_err'] ); ?>">
+				<?php echo cpm_icon( 'server' ); ?>
+				<?php if ( $v['m_avail'] ) : ?><span class="dot" aria-hidden="true"></span><?php endif; ?>
+				<span class="label">
+					<b>Manager <?php echo h( CPM_VERSION ); ?></b>
+					<?php if ( $v['m_avail'] ) : ?>
+						<small class="warn"><?php echo h( $mr['version'] . ' available' . ( $tst ? ' (test folder)' : '' ) ); ?></small>
+					<?php elseif ( $mr && $mr['version'] ) : ?>
+						<small><?php echo $tst ? 'up to date (test folder)' : 'up to date'; ?></small>
+					<?php elseif ( $mr ) : ?>
+						<small><?php echo $tst ? 'no test release in the folder yet' : 'no release published yet'; ?></small>
+					<?php else : ?>
+						<small class="bad">update check failed</small>
+					<?php endif; ?>
+					<?php if ( $v['git'] ) : ?><small>git checkout: updates with git pull</small><?php endif; ?>
+				</span>
+			</div>
+			<?php if ( $v['m_avail'] ) : ?>
+				<?php if ( $v['m_block'] && ! $v['git'] ) : ?>
+					<div class="ver-note label"><?php echo h( $v['m_block'] ); ?></div>
+				<?php elseif ( ! $v['m_block'] && ( '' === $mr['zip'] || '' === $mr['sig'] ) ) : ?>
+					<div class="ver-note label">That release has no signed package attached, so it can&rsquo;t be installed from here.</div>
+				<?php elseif ( ! $v['m_block'] ) : ?>
+					<form method="post" class="js-job ver-form" data-action="manager_update" data-title="<?php echo h( 'Updating ClassicPress Manager to ' . $mr['version'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Update ClassicPress Manager from ' . CPM_VERSION . ' to ' . $mr['version'] . ( $tst ? ' (test release from ' . cpm_update_folder() . ')' : '' ) . "?\n\nThe download is checked against the release key this manager trusts and every PHP file is checked for errors before anything changes. The current files are backed up; config.php and the data folder aren't touched. If the new version doesn't load, the old one goes back. Afterwards, sites offer Update agent if the agent changed." ) ); ?>);">
+						<input type="hidden" name="csrf" value="<?php echo h( $v['csrf'] ); ?>">
+						<input type="hidden" name="site" value="manager">
+						<button class="btn small primary" name="action" value="manager_update">Update to <?php echo h( $mr['version'] ); ?></button>
+					</form>
+				<?php endif; ?>
+				<?php if ( ! empty( $mr['url'] ) ) : ?><div class="ver-note label"><a href="<?php echo h( $mr['url'] ); ?>" target="_blank" rel="noopener">What&rsquo;s new in <?php echo h( $mr['version'] ); ?></a></div><?php endif; ?>
+			<?php endif; ?>
+			<form method="post" class="ver-form">
+				<input type="hidden" name="csrf" value="<?php echo h( $v['csrf'] ); ?>">
+				<button class="btn small side-ghost" name="action" value="release" title="Check GitHub for new ClassicPress and manager releases"><?php echo cpm_icon( 'refresh' ); ?><span class="label">Check for updates</span></button>
+			</form>
+		</div>
+	<?php endif; ?>
 	<div class="tools">
 		<div class="section">Tools</div>
 		<a class="item" href="?download=agent" title="Download agent plugin"><?php echo cpm_icon( 'download' ); ?><span class="label">Agent plugin</span></a>

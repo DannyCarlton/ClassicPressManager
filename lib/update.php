@@ -24,6 +24,21 @@ function cpm_update_repo() {
 	return preg_match( '~^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$~', $r ) ? $r : 'DannyCarlton/ClassicPressManager';
 }
 
+/**
+ * A folder to take releases from instead of GitHub (config.php 'update_source'), or ''.
+ * For testing updates on a test copy (tools/release.php test-install); the signature is
+ * checked exactly as for GitHub.
+ */
+function cpm_update_folder() {
+	$f = function_exists( 'cpm_config' ) ? trim( (string) cpm_config( 'update_source' ) ) : '';
+	return '' === $f ? '' : rtrim( str_replace( '\\', '/', $f ), '/' );
+}
+
+/** Where releases come from, in words. */
+function cpm_update_source_label() {
+	return '' !== cpm_update_folder() ? 'the test folder ' . cpm_update_folder() : cpm_update_repo() . ' on GitHub';
+}
+
 /** The release signer's public key (raw 32 bytes), or '' when there isn't one. */
 function cpm_release_public_key( $root = null ) {
 	$file = ( $root ? $root : CPM_ROOT ) . '/lib/release-key.php';
@@ -61,6 +76,31 @@ function cpm_self_update_blocker() {
 
 /** The latest release on GitHub, cached for 6 hours. 'version' is null when none is published. */
 function cpm_manager_release( $force = false ) {
+	$dir = cpm_update_folder();
+	if ( '' !== $dir ) {
+		if ( ! is_dir( $dir ) ) {
+			throw new RuntimeException( 'update_source in config.php names a folder that doesn\'t exist: ' . $dir );
+		}
+		$best = null;
+		foreach ( (array) glob( $dir . '/classicpressmanager-*.zip' ) as $z ) {
+			if ( preg_match( '/classicpressmanager-([0-9.]+)\.zip$/', $z, $m ) && is_file( $z . '.sig' ) && ( ! $best || version_compare( $m[1], $best[0], '>' ) ) ) {
+				$best = array( $m[1], str_replace( '\\', '/', $z ) );
+			}
+		}
+		return array(
+			'version'   => $best ? $best[0] : null,
+			'tag'       => '',
+			'name'      => '',
+			'notes'     => '',
+			'url'       => '',
+			'published' => '',
+			'zip'       => $best ? $best[1] : '',
+			'sig'       => $best ? $best[1] . '.sig' : '',
+			'checked'   => time(),
+			'repo'      => 'folder',
+			'local'     => true,
+		);
+	}
 	$cached = cpm_store()->get( 'manager_release' );
 	if ( ! $force && $cached && $cached['checked'] > time() - 6 * 3600 && ( ! isset( $cached['repo'] ) || $cached['repo'] === cpm_update_repo() ) ) {
 		return $cached;
@@ -164,34 +204,44 @@ function cpm_manager_update() {
 		if ( $why ) {
 			throw new RuntimeException( $why );
 		}
-		$say( 'Asking GitHub for the latest release of ' . cpm_update_repo() . '.' );
+		$say( 'Looking for the latest release in ' . cpm_update_source_label() . '.' );
 		$rel = cpm_manager_release( true );
 		if ( ! cpm_manager_update_available( $rel ) ) {
-			throw new RuntimeException( 'There is no release newer than ' . CPM_VERSION . ' on GitHub.' );
+			throw new RuntimeException( 'There is no release newer than ' . CPM_VERSION . ' in ' . cpm_update_source_label() . '.' );
 		}
 		if ( '' === $rel['zip'] || '' === $rel['sig'] ) {
 			throw new RuntimeException( 'Release ' . $rel['version'] . ' has no signed package attached (classicpressmanager-' . $rel['version'] . '.zip and .zip.sig), so it can\'t be installed from here.' );
 		}
-		$prefix = 'https://github.com/' . cpm_update_repo() . '/releases/download/';
-		if ( 0 !== strpos( $rel['zip'], $prefix ) || 0 !== strpos( $rel['sig'], $prefix ) ) {
-			throw new RuntimeException( 'The release files aren\'t on ' . cpm_update_repo() . '\'s release page, so they were not downloaded.' );
+		if ( ! empty( $rel['local'] ) ) {
+			$say( 'Reading test release ' . $rel['version'] . ' and its signature from ' . cpm_update_folder() . '.' );
+			$zbody = (string) @file_get_contents( $rel['zip'] );
+			$sbody = (string) @file_get_contents( $rel['sig'] );
+			if ( '' === $zbody || '' === $sbody ) {
+				throw new RuntimeException( 'Could not read ' . $rel['zip'] . ' and its .sig file.' );
+			}
+		} else {
+			$prefix = 'https://github.com/' . cpm_update_repo() . '/releases/download/';
+			if ( 0 !== strpos( $rel['zip'], $prefix ) || 0 !== strpos( $rel['sig'], $prefix ) ) {
+				throw new RuntimeException( 'The release files aren\'t on ' . cpm_update_repo() . '\'s release page, so they were not downloaded.' );
+			}
+			$say( 'Downloading ClassicPress Manager ' . $rel['version'] . ' and its signature.' );
+			$z = cpm_http( $rel['zip'], array( 'timeout' => 120 ) );
+			$s = cpm_http( $rel['sig'], array( 'timeout' => 30 ) );
+			if ( $z['error'] || 200 !== $z['code'] || $s['error'] || 200 !== $s['code'] ) {
+				throw new RuntimeException( 'The download failed: ' . ( $z['error'] ? $z['error'] : ( $s['error'] ? $s['error'] : 'HTTP ' . $z['code'] . ' / ' . $s['code'] ) ) );
+			}
+			$zbody = $z['body'];
+			$sbody = $s['body'];
 		}
-
-		$say( 'Downloading ClassicPress Manager ' . $rel['version'] . ' and its signature.' );
-		$z = cpm_http( $rel['zip'], array( 'timeout' => 120 ) );
-		$s = cpm_http( $rel['sig'], array( 'timeout' => 30 ) );
-		if ( $z['error'] || 200 !== $z['code'] || $s['error'] || 200 !== $s['code'] ) {
-			throw new RuntimeException( 'The download failed: ' . ( $z['error'] ? $z['error'] : ( $s['error'] ? $s['error'] : 'HTTP ' . $z['code'] . ' / ' . $s['code'] ) ) );
-		}
-		if ( strlen( $z['body'] ) > 30 * 1048576 ) {
+		if ( strlen( $zbody ) > 30 * 1048576 ) {
 			throw new RuntimeException( 'The download is larger than a manager release should be.' );
 		}
 		$zipfile = cpm_data_dir() . '/update-' . gmdate( 'Ymd-His' ) . '.zip';
-		if ( false === file_put_contents( $zipfile, $z['body'] ) ) {
+		if ( false === file_put_contents( $zipfile, $zbody ) ) {
 			throw new RuntimeException( 'Could not save the download in ' . cpm_data_dir() );
 		}
 
-		$res = cpm_update_apply( CPM_ROOT, cpm_data_dir(), $zipfile, $s['body'], cpm_release_public_key(), CPM_VERSION, $say, 'cpm_update_selfcheck' );
+		$res = cpm_update_apply( CPM_ROOT, cpm_data_dir(), $zipfile, $sbody, cpm_release_public_key(), CPM_VERSION, $say, 'cpm_update_selfcheck' );
 		@unlink( $zipfile );
 		cpm_log( 'Manager updated from ' . $res['old'] . ' to ' . $res['new'] . ' (backup ' . $res['backup'] . ')' );
 		cpm_job_finish( 'manager', true, 'Done: ClassicPress Manager ' . $res['new'] . ' is installed. Close this window to load it; sites then offer Update agent if the agent changed.', $log );

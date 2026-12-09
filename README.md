@@ -128,7 +128,7 @@ Install the agent while the site's dashboard can still install plugins. If `DISA
 
 ## Updating the manager
 
-Every manager checks this repository's GitHub Releases (cached for 6 hours, and whenever you click **Check GitHub now**). When a newer release is out, the page shows **Update manager to X**, and the scheduled check emails you once about it. Nothing installs by itself.
+Every manager checks this repository's GitHub Releases (cached for 6 hours, and whenever you click **Check for updates** in the menu). The menu's **Versions** block shows the latest ClassicPress release and this manager's version; when a newer manager release is out it shows **Update to X** (and a dot on the icon when the menu is collapsed), and the scheduled check emails you once about it. Nothing installs by itself.
 
 Clicking it:
 
@@ -159,6 +159,17 @@ For each release:
 `php tools/release.php verify dist/classicpressmanager-X.zip` checks a zip against the committed public key.
 
 A fork that publishes its own releases sets `'update_repo'` in `config.php` and ships its own `lib/release-key.php`.
+
+### Testing an update before publishing
+
+A manager that's a git checkout won't update itself, so test on a disposable copy:
+
+```
+php tools/release.php test-install
+php tools/release.php build --as=1.3.0.1
+```
+
+`test-install` copies the manager (no git, no `config.php`, no data) to a folder next to it, `ClassicPressManager-test`, with a `config.php` that uses your password, Files storage in its own empty data folder, and `'update_source'` set to this repository's `dist` folder instead of GitHub. Open it at the matching address (for example `…/ClassicPressManager-test/`) and log in. `build --as=1.3.0.1` makes a signed test release numbered 1.3.0.1 without changing the repository; the test copy offers **Update to 1.3.0.1**. To test the rollback, `build --as=1.3.0.2 --broken` makes a release whose self-check fails, so the update must put the old version back. `test-install --force` refreshes the copy's files from the repository (its settings and data stay). Don't publish `--as` or `--broken` builds.
 
 ## Scheduled check
 
