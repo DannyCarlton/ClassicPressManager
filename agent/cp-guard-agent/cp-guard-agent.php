@@ -57,43 +57,67 @@ add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), function ( $li
 } );
 
 /*
- * On the Plugins screen, say why no updates are shown. While DISALLOW_FILE_MODS is true
- * (the lock), WordPress hides every update notice, so the site looks up to date when it isn't.
+ * On the Plugins and Themes screens, say why no updates are shown. While DISALLOW_FILE_MODS
+ * is true (the lock), WordPress hides every update notice, so the site looks up to date when it isn't.
  */
 add_action( 'admin_notices', 'cpga_locked_updates_notice' );
 add_action( 'network_admin_notices', 'cpga_locked_updates_notice' );
 
 function cpga_locked_updates_notice() {
-	if ( ! defined( 'DISALLOW_FILE_MODS' ) || ! DISALLOW_FILE_MODS || ! current_user_can( 'activate_plugins' ) ) {
+	if ( ! defined( 'DISALLOW_FILE_MODS' ) || ! DISALLOW_FILE_MODS ) {
 		return;
 	}
 	$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
-	if ( ! $screen || ! in_array( $screen->id, array( 'plugins', 'plugins-network' ), true ) ) {
+	if ( ! $screen ) {
+		return;
+	}
+	if ( in_array( $screen->id, array( 'plugins', 'plugins-network' ), true ) ) {
+		$kind = 'plugin';
+	} elseif ( in_array( $screen->id, array( 'themes', 'themes-network' ), true ) ) {
+		$kind = 'theme';
+	} else {
+		return;
+	}
+	if ( ! current_user_can( 'plugin' === $kind ? 'activate_plugins' : 'switch_themes' ) ) {
 		return;
 	}
 	$locked  = 'locked' === cpga_core()->guard_mode();
-	$all     = function_exists( 'get_plugins' ) ? get_plugins() : array();
-	$t       = get_site_transient( 'update_plugins' );
 	$updates = array();
-	if ( is_object( $t ) && ! empty( $t->response ) ) {
-		foreach ( (array) $t->response as $file => $u ) {
-			$u = (array) $u;
-			if ( isset( $all[ $file ] ) && ! empty( $u['new_version'] ) && 0 !== strpos( $file, 'cp-guard-agent/' ) ) {
-				$updates[] = $all[ $file ]['Name'] . ' ' . $all[ $file ]['Version'] . ' → ' . $u['new_version'];
+	if ( 'plugin' === $kind ) {
+		$all = function_exists( 'get_plugins' ) ? get_plugins() : array();
+		$t   = get_site_transient( 'update_plugins' );
+		if ( is_object( $t ) && ! empty( $t->response ) ) {
+			foreach ( (array) $t->response as $file => $u ) {
+				$u = (array) $u;
+				if ( isset( $all[ $file ] ) && ! empty( $u['new_version'] ) && 0 !== strpos( $file, 'cp-guard-agent/' ) ) {
+					$updates[] = $all[ $file ]['Name'] . ' ' . $all[ $file ]['Version'] . ' → ' . $u['new_version'];
+				}
+			}
+		}
+	} else {
+		$t = get_site_transient( 'update_themes' );
+		if ( is_object( $t ) && ! empty( $t->response ) ) {
+			foreach ( (array) $t->response as $slug => $u ) {
+				$u     = (array) $u;
+				$theme = wp_get_theme( $slug );
+				if ( $theme->exists() && ! empty( $u['new_version'] ) ) {
+					$updates[] = $theme->get( 'Name' ) . ' ' . $theme->get( 'Version' ) . ' → ' . $u['new_version'] . ( get_stylesheet() === $slug ? ' (active theme)' : ( get_template() === $slug ? ' (parent of the active theme)' : '' ) );
+				}
 			}
 		}
 	}
 	natcasesort( $updates );
-	$n = count( $updates );
+	$n      = count( $updates );
+	$hidden = 'plugin' === $kind ? 'plugin updates and the Add New Plugin button' : 'theme updates and the Add New Theme button';
 	?>
 	<div class="notice notice-info">
 		<p>
-			<strong><?php echo $locked ? 'This site is locked by ClassicPress Guard, so WordPress hides plugin updates and the Add New Plugin button here.' : 'DISALLOW_FILE_MODS is set in wp-config.php, so WordPress hides plugin updates and the Add New Plugin button here.'; ?></strong>
+			<strong><?php echo esc_html( $locked ? 'This site is locked by ClassicPress Guard, so WordPress hides ' . $hidden . ' here.' : 'DISALLOW_FILE_MODS is set in wp-config.php, so WordPress hides ' . $hidden . ' here.' ); ?></strong>
 			<?php
 			if ( $n ) {
-				echo esc_html( $n . ' plugin update' . ( 1 === $n ? ' is' : 's are' ) . ' available.' );
+				echo esc_html( $n . ' ' . $kind . ' update' . ( 1 === $n ? ' is' : 's are' ) . ' available.' );
 			} elseif ( is_object( $t ) && ! empty( $t->last_checked ) ) {
-				echo esc_html( 'No plugin updates were found when WordPress last checked (' . human_time_diff( (int) $t->last_checked ) . ' ago).' );
+				echo esc_html( 'No ' . $kind . ' updates were found when WordPress last checked (' . human_time_diff( (int) $t->last_checked ) . ' ago).' );
 			}
 			?>
 		</p>
@@ -107,11 +131,12 @@ function cpga_locked_updates_notice() {
 				</ul>
 			</details>
 		<?php endif; ?>
-		<?php if ( $locked ) : ?>
+		<?php if ( $locked && 'plugin' === $kind ) : ?>
 			<p>Update them from ClassicPress Manager, which checks that each update fits ClassicPress and backs the plugin up first. Or unlock the site there for a few hours to update from this screen.</p>
-		<?php endif; ?>
-		<?php if ( $locked ) : ?>
 			<p>To add a plugin while the site is locked, unlock it from ClassicPress Manager for a few hours, or upload the plugin's folder to wp-content/plugins by FTP or the host's file manager and then activate it here.</p>
+		<?php elseif ( $locked ) : ?>
+			<p>Update them from ClassicPress Manager, which checks that each update fits ClassicPress, backs the theme up first, and puts it back if the new version is a block theme (ClassicPress can't display those). Or unlock the site there for a few hours to update from this screen.</p>
+			<p>To add a theme while the site is locked, unlock it from ClassicPress Manager for a few hours, or upload the theme's folder to wp-content/themes by FTP or the host's file manager and then activate it here. Block themes (ones built from HTML templates, with no index.php) won't display on ClassicPress.</p>
 		<?php endif; ?>
 	</div>
 	<?php

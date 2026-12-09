@@ -1696,6 +1696,260 @@ class CPGA_Core {
 	}
 
 	/* ------------------------------------------------------------------
+	 * Themes: list available updates and update one theme.
+	 *
+	 * Same pattern as plugins: themes_report() and theme_update() run with
+	 * WordPress loaded; theme_restore() doesn't need it. Only themes in
+	 * wp-content/themes are handled.
+	 * ---------------------------------------------------------------- */
+
+	private static function check_theme_slug( $slug ) {
+		if ( ! preg_match( '~^[A-Za-z0-9_\-][A-Za-z0-9._\-]*$~', $slug ) || false !== strpos( $slug, '..' ) ) {
+			throw new RuntimeException( 'Not a theme folder name: ' . $slug );
+		}
+	}
+
+	/** Same folder? (Slashes and a trailing slash don't matter.) */
+	private static function same_dir( $a, $b ) {
+		return rtrim( str_replace( '\\', '/', (string) $a ), '/' ) === rtrim( str_replace( '\\', '/', (string) $b ), '/' );
+	}
+
+	/** Whether the theme the site shows now (with its parent) is a block theme. */
+	private function front_end_is_block() {
+		return $this->theme_report( (string) get_stylesheet(), (string) get_template() )['block'];
+	}
+
+	/**
+	 * Installed themes, each with any update WordPress knows about, whether it fits this
+	 * site, and how it relates to the active theme (active, its parent, a child theme).
+	 */
+	public function themes_report( $refresh ) {
+		global $wp_version;
+		$this->wp_admin_includes();
+		if ( $refresh ) {
+			self::mark_updates_stale( 'themes' );
+		}
+		$asked = $this->check_updates( 'themes' );
+		if ( $refresh && null === $asked ) {
+			throw new RuntimeException( 'WordPress didn\'t ask WordPress.org for theme updates. Outgoing requests may be turned off on this site (for example WP_HTTP_BLOCK_EXTERNAL in wp-config.php).' );
+		}
+		$t       = get_site_transient( 'update_themes' );
+		$resp    = ( is_object( $t ) && isset( $t->response ) ) ? (array) $t->response : array();
+		$active  = (string) get_stylesheet();
+		$aparent = (string) get_template();
+		$wpv     = preg_replace( '/[^0-9.].*$/', '', (string) $wp_version );
+		$out     = array();
+		foreach ( wp_get_themes() as $slug => $theme ) {
+			$slug     = (string) $slug;
+			$template = (string) $theme->get_template();
+			$parent   = $theme->parent();
+			$dirs     = array( $theme->get_stylesheet_directory() );
+			if ( $parent ) {
+				$dirs[] = $parent->get_stylesheet_directory();
+			}
+			$requires = (string) $theme->get( 'RequiresWP' );
+			$item     = array(
+				'stylesheet'       => $slug,
+				'name'             => (string) $theme->get( 'Name' ),
+				'version'          => (string) $theme->get( 'Version' ),
+				'parent'           => $template !== $slug ? $template : null,
+				'parent_name'      => $template !== $slug ? ( $parent ? (string) $parent->get( 'Name' ) : $template . ' (missing)' ) : null,
+				'active'           => $slug === $active,
+				'parent_of_active' => $slug === $aparent && $slug !== $active,
+				'block'            => self::is_block_theme( $dirs ),
+				'own_root'         => self::same_dir( $theme->get_theme_root(), $this->content . '/themes' ),
+				'requires'         => $requires,
+				'too_new'          => '' !== $requires && version_compare( $requires, $wpv, '>' ),
+				'update'           => null,
+			);
+			if ( isset( $resp[ $slug ] ) ) {
+				$u = (array) $resp[ $slug ];
+				if ( ! empty( $u['new_version'] ) ) {
+					$why = $this->update_blocker( $u );
+					if ( ! $why && empty( $u['package'] ) ) {
+						$why = 'No download offered (a paid theme may need its licence activated on the site).';
+					}
+					if ( ! $why && ! $item['own_root'] ) {
+						$why = 'This theme lives outside wp-content/themes, so it isn\'t updated from here.';
+					}
+					$item['update'] = array(
+						'version'      => (string) $u['new_version'],
+						'requires'     => isset( $u['requires'] ) && false !== $u['requires'] ? (string) $u['requires'] : '',
+						'requires_php' => isset( $u['requires_php'] ) && false !== $u['requires_php'] ? (string) $u['requires_php'] : '',
+						'ok'           => null === $why,
+						'why'          => $why,
+					);
+				}
+			}
+			$out[] = $item;
+		}
+		return array(
+			'wp_version' => $wpv,
+			'checked'    => time(),
+			'active'     => $active,
+			'themes'     => $out,
+		);
+	}
+
+	/**
+	 * Back up one theme and update it with WordPress's own updater. If the update turns
+	 * the theme the site shows into a block theme (which ClassicPress can't display),
+	 * the old version goes back.
+	 */
+	public function theme_update( $slug, $job = '' ) {
+		self::check_theme_slug( $slug );
+		$this->wp_admin_includes();
+		$this->progress_start( $job );
+		try {
+			$theme = wp_get_theme( $slug );
+			if ( ! $theme->exists() ) {
+				throw new RuntimeException( 'There is no theme ' . $slug . ' on this site.' );
+			}
+			$dest = $this->content . '/themes/' . $slug;
+			if ( ! self::same_dir( $theme->get_theme_root(), $this->content . '/themes' ) || ! is_dir( $dest ) ) {
+				throw new RuntimeException( $slug . ' lives outside wp-content/themes, so it isn\'t updated from here.' );
+			}
+			$name = (string) $theme->get( 'Name' );
+			$old  = (string) $theme->get( 'Version' );
+			$this->note( 'Asking WordPress for the latest update information.' );
+			$this->check_updates( 'themes' );
+			$t = get_site_transient( 'update_themes' );
+			$u = ( is_object( $t ) && isset( $t->response[ $slug ] ) ) ? (array) $t->response[ $slug ] : null;
+			if ( ! $u || empty( $u['package'] ) ) {
+				throw new RuntimeException( 'WordPress has no update for ' . $name . ' right now.' );
+			}
+			$why = $this->update_blocker( $u );
+			if ( $why ) {
+				throw new RuntimeException( 'Held back: ' . $why );
+			}
+			if ( 'direct' !== get_filesystem_method( array(), get_theme_root() ) ) {
+				throw new RuntimeException( 'WordPress can\'t write theme files directly on this server (it would ask for FTP details), so themes can\'t be updated from here.' );
+			}
+			$active      = (string) get_stylesheet();
+			$in_use      = $slug === $active || $slug === (string) get_template();
+			$block_after = null;
+			$was_block   = $in_use && $this->front_end_is_block();
+
+			// Back up the theme's folder.
+			$bdir = $this->data . '/theme-backups/' . $slug . '-' . gmdate( 'Ymd-His' );
+			$this->note( 'Backing up ' . $name . ' ' . $old . ' to wp-content/cpga-data/theme-backups/' . basename( $bdir ) . '.' );
+			$this->ensure_data_dir();
+			if ( ! @mkdir( $bdir, 0750, true ) ) {
+				throw new RuntimeException( 'Could not create ' . $bdir );
+			}
+			self::copy_tree( $dest, $bdir . '/files' );
+			file_put_contents( $bdir . '/info.json', json_encode( array(
+				'stylesheet' => $slug,
+				'name'       => $name,
+				'version'    => $old,
+				'dest'       => $dest,
+				'active'     => $slug === $active,
+				'time'       => time(),
+			), JSON_UNESCAPED_SLASHES ) );
+
+			// Update. WordPress puts the site in maintenance mode while the active theme is replaced.
+			$this->note( 'Updating ' . $name . ' from ' . $old . ' to ' . $u['new_version'] . ' with WordPress\'s updater.' );
+			$skin     = new CPGA_Upgrader_Skin( $this );
+			$upgrader = new Theme_Upgrader( $skin );
+			$result   = $upgrader->upgrade( $slug, array( 'clear_update_cache' => true ) );
+			if ( is_wp_error( $result ) || ! $result || $skin->errors ) {
+				$msg = is_wp_error( $result ) ? $result->get_error_message() : ( $skin->errors ? implode( ' ', $skin->errors ) : 'the updater reported failure' );
+				$this->note( 'The update failed (' . $msg . '). Putting ' . $old . ' back.' );
+				$this->restore_theme_backup( $bdir );
+				throw new RuntimeException( 'The update failed (' . $msg . '), so ' . $name . ' ' . $old . ' was put back.' );
+			}
+			@unlink( ABSPATH . '.maintenance' );
+			clearstatcache();
+			$head = get_file_data( $dest . '/style.css', array( 'Version' => 'Version' ), 'theme' );
+			$new  = '' !== (string) $head['Version'] ? (string) $head['Version'] : '?';
+
+			// ClassicPress shows a blank page with a block theme, so a theme the site uses must stay classic.
+			if ( $in_use && ! $was_block && $this->front_end_is_block() ) {
+				$this->note( $name . ' ' . $new . ' is a block theme, which ClassicPress can\'t display. Putting ' . $old . ' back.' );
+				$this->restore_theme_backup( $bdir );
+				throw new RuntimeException( $name . ' ' . $new . ' is a block theme, which ClassicPress can\'t display, so ' . $old . ' was put back.' );
+			}
+			if ( ! $in_use && self::is_block_theme( array( $dest ) ) ) {
+				$block_after = true;
+				$this->note( 'Note: ' . $name . ' ' . $new . ' is a block theme. It isn\'t in use, so nothing breaks, but ClassicPress can\'t display it if you switch to it.' );
+			}
+			wp_clean_themes_cache( false );
+			$this->prune_theme_backups( $slug );
+			$this->guard_log( 'Theme ' . $name . ' updated from ' . $old . ' to ' . $new . ' by ClassicPress Manager (backup ' . basename( $bdir ) . ')' );
+			$this->note( 'Updated ' . $name . ' from ' . $old . ' to ' . $new . '.' );
+			$this->progress_finish( true, 'Finished on the site.' );
+			return array(
+				'stylesheet' => $slug,
+				'name'       => $name,
+				'old'        => $old,
+				'new'        => $new,
+				'backup'     => basename( $bdir ),
+				'block'      => (bool) $block_after,
+			);
+		} catch ( Exception $e ) {
+			@unlink( ABSPATH . '.maintenance' );
+			$this->progress_finish( false, 'Stopped: ' . $e->getMessage() );
+			throw $e;
+		}
+	}
+
+	/** Put back the newest backup of a theme. Works without WordPress. */
+	public function theme_restore( $slug ) {
+		self::check_theme_slug( $slug );
+		$dirs = glob( $this->data . '/theme-backups/' . $slug . '-*', GLOB_ONLYDIR );
+		// The pattern also matches longer names ("ashe" finds "ashe-child-..."); keep this theme's own.
+		$dirs = array_values( array_filter( (array) $dirs, function ( $d ) use ( $slug ) {
+			return (bool) preg_match( '/^' . preg_quote( $slug, '/' ) . '-\d{8}-\d{6}$/', basename( $d ) );
+		} ) );
+		if ( ! $dirs ) {
+			throw new RuntimeException( 'There is no backup of the theme ' . $slug . '.' );
+		}
+		rsort( $dirs );
+		return $this->restore_theme_backup( $dirs[0] );
+	}
+
+	private function restore_theme_backup( $bdir ) {
+		$info = json_decode( (string) @file_get_contents( $bdir . '/info.json' ), true );
+		if ( ! is_array( $info ) || empty( $info['dest'] ) || empty( $info['stylesheet'] ) ) {
+			throw new RuntimeException( 'The backup in ' . $bdir . ' is incomplete.' );
+		}
+		$dest = rtrim( str_replace( '\\', '/', $info['dest'] ), '/' );
+		if ( $dest !== $this->content . '/themes/' . $info['stylesheet'] ) {
+			throw new RuntimeException( 'The backup points outside wp-content/themes.' );
+		}
+		if ( ! is_dir( $bdir . '/files' ) ) {
+			throw new RuntimeException( 'The backup in ' . $bdir . ' has no files.' );
+		}
+		if ( is_dir( $dest ) ) {
+			self::rrmdir( $dest );
+		}
+		self::copy_tree( $bdir . '/files', $dest );
+		@unlink( $this->root . '/.maintenance' );
+		if ( function_exists( 'wp_clean_themes_cache' ) ) {
+			wp_clean_themes_cache( false );
+		}
+		$this->guard_log( 'Theme ' . $info['name'] . ' ' . $info['version'] . ' restored from backup ' . basename( $bdir ) );
+		$this->note( 'Put ' . $info['name'] . ' ' . $info['version'] . ' back from the backup.' );
+		return array(
+			'name'        => $info['name'],
+			'version'     => $info['version'],
+			'reactivated' => false, // a restored theme folder keeps its name, so the site never switched away from it
+		);
+	}
+
+	/** Keep the 3 newest backups of each theme. */
+	private function prune_theme_backups( $slug ) {
+		$dirs = glob( $this->data . '/theme-backups/' . $slug . '-*', GLOB_ONLYDIR );
+		$dirs = array_values( array_filter( (array) $dirs, function ( $d ) use ( $slug ) {
+			return (bool) preg_match( '/^' . preg_quote( $slug, '/' ) . '-\d{8}-\d{6}$/', basename( $d ) );
+		} ) );
+		rsort( $dirs );
+		foreach ( array_slice( $dirs, 3 ) as $old ) {
+			self::rrmdir( $old );
+		}
+	}
+
+	/* ------------------------------------------------------------------
 	 * The must-use guard plugin.
 	 * ---------------------------------------------------------------- */
 
