@@ -3,8 +3,9 @@
  * Plugin Name: ClassicPress Guard Agent
  * Plugin URI:  https://github.com/DannyCarlton/ClassicPressManager
  * Description: Connects this site to ClassicPress Manager, which can convert it to ClassicPress, lock its core files, and show any attempt to replace them.
- * Version:     1.2.0
- * Author:      Carlton Web Development
+ * Version:     1.3.0
+ * Author:      Danny Carlton
+ * Author URI:  https://dannycarlton.com
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Requires PHP: 7.4

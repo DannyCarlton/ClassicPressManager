@@ -35,6 +35,12 @@ foreach ( cpm_sites() as $id => $site ) {
 
 		// Optional: turn a managed site that became WordPress back into ClassicPress right away.
 		if ( ! empty( $site['managed'] ) && 'WordPress' === $site['status']['software'] && cpm_settings()['auto_reconvert'] ) {
+			// A conversion that broke the site was rolled back; trying again on a schedule would
+			// just break it again every hour. Wait for a Convert click (after the fix).
+			if ( ! empty( $site['convert_blocked'] ) ) {
+				$lines[] = $site['label'] . ': still WordPress; not converting automatically, because the last conversion broke the site and was rolled back. Reason: ' . $site['convert_blocked']['problem'] . '.';
+				continue;
+			}
 			$last = isset( $site['auto_convert_at'] ) ? (int) $site['auto_convert_at'] : 0;
 			if ( time() - $last < 3600 ) {
 				$lines[] = $site['label'] . ': still WordPress; an automatic conversion was already tried in the last hour, so waiting.';
@@ -71,9 +77,20 @@ foreach ( cpm_sites() as $id => $site ) {
 	}
 }
 
+// Tell the owner once about each new release of the manager itself.
+try {
+	$mrel = cpm_manager_release();
+	if ( cpm_manager_update_available( $mrel ) && cpm_store()->get( 'manager_notified' ) !== $mrel['version'] ) {
+		$lines[] = 'ClassicPress Manager ' . $mrel['version'] . ' is available (this one is ' . CPM_VERSION . '). Open the manager and click Update manager.';
+		cpm_store()->set( 'manager_notified', $mrel['version'] );
+	}
+} catch ( Exception $e ) {
+	// GitHub didn't answer; the next check tries again.
+}
+
 cpm_store()->set( 'last_check', array( 'time' => time(), 'sites' => count( cpm_sites() ), 'alerts' => count( $lines ) ) );
 
 if ( $lines ) {
 	echo implode( PHP_EOL, $lines ), PHP_EOL;
 	cpm_send_alerts( $lines );
-}
+} 

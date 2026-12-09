@@ -3,12 +3,12 @@
  * ClassicPress Manager: shared functions for index.php and check.php.
  *
  * @package ClassicPressManager
- * @author  Carlton Web Development
+ * @author  Danny Carlton <https://dannycarlton.com>
  * @license GPL-2.0-or-later
  * @link    https://github.com/DannyCarlton/ClassicPressManager
  */
 
-define( 'CPM_VERSION', '1.2.0' );
+define( 'CPM_VERSION', '1.3.0' );
 define( 'CPM_ROOT', dirname( __DIR__ ) );
 define( 'DAY_SECONDS_CPM', 86400 );
 
@@ -21,6 +21,7 @@ class CPM_Agent_Error extends RuntimeException {
 class CPM_Site_Broken extends RuntimeException {}
 
 require_once __DIR__ . '/store.php';
+require_once __DIR__ . '/update.php';
 
 /* ----------------------------------------------------------------------
  * Configuration
@@ -40,6 +41,7 @@ function cpm_config_defaults() {
 		'alert_email'   => '',
 		'alert_from'    => '',
 		'network'       => 'auto',
+		'update_repo'   => 'DannyCarlton/ClassicPressManager',
 	);
 }
 
@@ -605,6 +607,18 @@ function cpm_job_finish( $id, $ok, $text, array $log = array() ) {
  * report them (agent 1.2.0 and later). Used by the page while an install runs.
  */
 function cpm_job_report( $id ) {
+	if ( 'manager' === $id ) {
+		// The manager updating itself: no site to ask for its own steps.
+		$job = cpm_job( 'manager' );
+		if ( ! $job ) {
+			return null;
+		}
+		unset( $job['token'] );
+		$job['site_progress'] = null;
+		$job['site_note']     = null;
+		$job['now']           = time();
+		return $job;
+	}
 	$sites = cpm_sites();
 	$job   = cpm_job( $id );
 	if ( ! isset( $sites[ $id ] ) || ! $job ) {
@@ -686,9 +700,14 @@ function cpm_agent_has_plugins( array $site ) {
 	return isset( $site['status']['agent'] ) && version_compare( (string) $site['status']['agent'], '1.2.0', '>=' );
 }
 
+/** Whether a site's agent says it can do something (newer agents list their features in their status). */
+function cpm_agent_feature( array $site, $feature ) {
+	return ! empty( $site['status']['features'] ) && in_array( $feature, (array) $site['status']['features'], true );
+}
+
 /** Theme updates came after agent 1.2.0 was numbered, so the agent says it can do them. */
 function cpm_agent_has_themes( array $site ) {
-	return ! empty( $site['status']['features'] ) && in_array( 'themes', (array) $site['status']['features'], true );
+	return cpm_agent_feature( $site, 'themes' );
 }
 
 function cpm_agent_can( array $site, $type ) {
@@ -737,25 +756,59 @@ function cpm_plugin_counts( array $report ) {
 	return cpm_ext_counts( $report, 'plugin' );
 }
 
-/** What's wrong with a site's home page (server error, PHP error), or null when it loads. */
-function cpm_site_problem( array $site ) {
-	$url = rtrim( $site['url'], '/' ) . '/?cpm-check=' . time(); // the query string skips page caches
-	$r   = cpm_http( $url, array( 'timeout' => 60, 'site' => true ) + cpm_site_tls( $site, $url ) );
+/**
+ * What's wrong with one page of a site, or null when it loads. Returns the end of a
+ * sentence ("shows a PHP error (from plugins/og)") for the caller to put a subject on.
+ * $blank: whether an empty page counts as a problem.
+ */
+function cpm_page_problem( array $site, $url, $blank = true ) {
+	$url .= ( false === strpos( $url, '?' ) ? '?' : '&' ) . 'cpm-check=' . time(); // skips page caches
+	$r    = cpm_http( $url, array( 'timeout' => 60, 'site' => true ) + cpm_site_tls( $site, $url ) );
 	if ( $r['error'] ) {
-		return 'the home page didn\'t load (' . $r['error'] . ')';
+		return 'didn\'t load (' . $r['error'] . ')';
 	}
-	if ( $r['code'] >= 500 ) {
-		return 'the home page answered HTTP ' . $r['code'];
+	$php = preg_match( '~There has been a critical error|<b>(Fatal|Parse) error</b>|PHP Fatal error|Fatal error: Uncaught~i', $r['body'] );
+	if ( $r['code'] >= 500 || $php ) {
+		return ( $php ? 'shows a PHP error' : 'answered HTTP ' . $r['code'] ) . cpm_error_culprit( $r['body'] );
 	}
-	if ( preg_match( '~There has been a critical error|<b>(Fatal|Parse) error</b>|PHP Fatal error~i', $r['body'] ) ) {
-		return 'the home page shows a PHP error';
-	}
-	// A block theme on ClassicPress (or a theme that dies quietly) gives an empty page.
-	$text = preg_replace( '~<(script|style)\b.*?</\1>~is', '', $r['body'] );
-	if ( '' === trim( strip_tags( null === $text ? $r['body'] : $text ) ) ) {
-		return 'the home page came back blank';
+	if ( $blank ) {
+		// A block theme on ClassicPress (or a theme that dies quietly) gives an empty page.
+		$text = preg_replace( '~<(script|style)\b.*?</\1>~is', '', $r['body'] );
+		if ( '' === trim( strip_tags( null === $text ? $r['body'] : $text ) ) ) {
+			return 'came back blank';
+		}
 	}
 	return null;
+}
+
+/** " (from plugins/og)" when a PHP error message names a file in a plugin or theme, else ''. */
+function cpm_error_culprit( $body ) {
+	if ( preg_match( '~wp-content[/\\\\](plugins|mu-plugins|themes)[/\\\\]([A-Za-z0-9._-]+)~', (string) $body, $m ) ) {
+		return ' (from ' . $m[1] . '/' . $m[2] . ')';
+	}
+	return '';
+}
+
+/** What's wrong with a site's home page (server error, PHP error, blank page), or null when it loads. */
+function cpm_site_problem( array $site ) {
+	$p = cpm_page_problem( $site, rtrim( $site['url'], '/' ) . '/' );
+	return $p ? 'the home page ' . $p : null;
+}
+
+/**
+ * Does the site actually work for visitors and for you? Loads the home page, then the
+ * login page (a plugin can break one and not the other). Only server and PHP errors
+ * count on the login page: some security plugins hide it, which isn't a fault.
+ * Returns a description of the first problem, or null.
+ */
+function cpm_site_health( array $site ) {
+	$home = cpm_site_problem( $site );
+	if ( $home ) {
+		return $home;
+	}
+	$base  = ! empty( $site['status']['site_url'] ) ? $site['status']['site_url'] : $site['url'];
+	$login = cpm_page_problem( $site, rtrim( $base, '/' ) . '/wp-login.php', false );
+	return $login ? 'the login page ' . $login : null;
 }
 
 /**
@@ -959,6 +1012,70 @@ function cpm_theme_update_all( $id ) {
 	return cpm_ext_update_all( $id, 'theme' );
 }
 
+/**
+ * Themes a site could do without: not active, not the active theme's parent, and not
+ * WordPress's default theme (the fallback if the active theme ever goes missing).
+ * Returns stylesheet => name from the stored theme list.
+ */
+function cpm_unused_themes( array $site ) {
+	$out = array();
+	if ( empty( $site['themes']['themes'] ) ) {
+		return $out;
+	}
+	foreach ( $site['themes']['themes'] as $t ) {
+		if ( empty( $t['active'] ) && empty( $t['parent_of_active'] ) && empty( $t['is_default'] ) ) {
+			$out[ $t['stylesheet'] ] = $t['name'];
+		}
+	}
+	return $out;
+}
+
+/**
+ * Remove themes from a site. The agent moves each folder into wp-content/cpga-data/
+ * theme-backups (not deleted) and refuses anything the site uses. If the site stops
+ * loading anyway, the themes go back. Returns array( 'removed' => names, 'log' => lines ).
+ */
+function cpm_theme_remove( $id, array $slugs ) {
+	$sites = cpm_sites();
+	$site  = $sites[ $id ];
+	if ( ! cpm_agent_feature( $site, 'theme_remove' ) ) {
+		throw new RuntimeException( 'Removing themes from here needs the current agent on the site. Update the agent first (button under the site\'s name).' );
+	}
+	$slugs  = array_values( array_unique( array_map( 'strval', $slugs ) ) );
+	$before = cpm_site_health( $site );
+	$out    = cpm_call( $site, 'theme_delete', array( 'themes' => $slugs ), 120 );
+	$log    = $out['log'];
+	if ( ! $before ) {
+		$after = cpm_site_health( $site );
+		if ( $after ) {
+			foreach ( $slugs as $s ) {
+				try {
+					$log = array_merge( $log, cpm_call( $site, 'theme_restore', array( 'theme' => $s ), 120 )['log'] );
+				} catch ( Exception $e ) {
+					$log[] = 'Could not put ' . $s . ' back: ' . $e->getMessage();
+				}
+			}
+			foreach ( $log as $line ) {
+				cpm_log( $site['label'] . ': ' . $line );
+			}
+			$e = new CPM_Site_Broken( 'After removing ' . implode( ', ', $out['result']['removed'] ) . ', ' . $after . ', so the themes were put back.' );
+			throw $e;
+		}
+	}
+	// Drop the removed themes from the stored list (no need to ask WordPress.org again).
+	$s = cpm_sites()[ $id ];
+	if ( ! empty( $s['themes']['themes'] ) ) {
+		$s['themes']['themes'] = array_values( array_filter( $s['themes']['themes'], function ( $t ) use ( $slugs ) {
+			return ! in_array( $t['stylesheet'], $slugs, true );
+		} ) );
+		cpm_save_site( $id, $s );
+	}
+	foreach ( $log as $line ) {
+		cpm_log( $site['label'] . ': ' . $line );
+	}
+	return array( 'removed' => $out['result']['removed'], 'log' => $log );
+}
+
 /* ----------------------------------------------------------------------
  * ClassicPress releases
  * -------------------------------------------------------------------- */
@@ -1081,6 +1198,23 @@ function cpm_refresh( $id ) {
 			$site['icon'] = array( 'data' => '', 'checked' => time() );
 		}
 	}
+
+	// The agent answering says nothing about the site itself: a plugin can stop every
+	// page with a PHP error while the agent (which doesn't load WordPress) works fine.
+	$was = isset( $site['health']['problem'] ) ? $site['health']['problem'] : null;
+	try {
+		$problem = cpm_site_health( $site );
+	} catch ( Exception $e ) {
+		$problem = null; // the manager itself can't make requests; that's reported elsewhere
+	}
+	// Alert once when it breaks (the row shows the current problem until it's fixed),
+	// not at every check: timeouts and the like word themselves differently each time.
+	if ( $problem && ! $was ) {
+		$alerts[] = 'The site doesn\'t work: ' . $problem . '.';
+	} elseif ( ! $problem && $was ) {
+		cpm_log( $site['label'] . ': the site loads normally again' );
+	}
+	$site['health'] = array( 'problem' => $problem, 'checked' => time(), 'since' => $problem ? ( $was ? ( isset( $site['health']['since'] ) ? $site['health']['since'] : time() ) : time() ) : null );
 	foreach ( $alerts as $a ) {
 		$site['alerts'][] = array( 'time' => time(), 'text' => $a );
 		cpm_log( $site['label'] . ': ALERT ' . $a );
@@ -1232,13 +1366,32 @@ function cpm_install( $id ) {
 	};
 
 	try {
+		if ( ! cpm_agent_feature( $site, 'core_rollback' ) ) {
+			throw new RuntimeException( 'Update the agent on this site first (button under the site\'s name). The current agent can undo a conversion that breaks the site; this one can\'t, so the manager won\'t convert with it.' );
+		}
+		// A clicked Convert means you've dealt with whatever stopped the last one.
+		if ( ! empty( $site['convert_blocked'] ) ) {
+			unset( $site['convert_blocked'] );
+			cpm_save_site( $id, $site );
+		}
+
+		// Whether the site works now decides what happens if it doesn't work afterwards:
+		// a conversion that breaks a working site is undone; one that leaves an already
+		// broken site broken is kept, since it isn't the cause.
+		cpm_job_note( $id, 'Checking that the site works before changing anything.' );
+		$before = cpm_site_health( $site );
+		$say( $before
+			? 'The site already has a problem: ' . $before . '. If it still has one after converting, the conversion is kept, since it didn\'t cause it.'
+			: 'The home page and login page load normally.' );
+
 		cpm_job_note( $id, 'Checking GitHub for the latest ClassicPress release.' );
 		$rel = cpm_release( true );
 		cpm_job_note( $id, 'Asking the site to download ClassicPress ' . $rel['version'] . ', back up its database and core files, and swap in the new core.', true );
 
-		$out = cpm_call( $site, 'install_core', array( 'package' => $rel['package'], 'expect_cp' => $rel['version'], 'job' => $token ), 900 );
-		$log = array_merge( $log, $out['log'] );
-		cpm_job_note( $id, 'The site installed ClassicPress ' . $out['result']['installed'] . ' (backup ' . $out['result']['backup'] . ').' );
+		$out    = cpm_call( $site, 'install_core', array( 'package' => $rel['package'], 'expect_cp' => $rel['version'], 'job' => $token ), 900 );
+		$log    = array_merge( $log, $out['log'] );
+		$backup = $out['result']['backup'];
+		cpm_job_note( $id, 'The site installed ClassicPress ' . $out['result']['installed'] . ' (backup ' . $backup . ').' );
 
 		// Database upgrade: the same screen you'd click through, loaded by the manager.
 		// PHP's opcode cache on the host may serve the old core for a few seconds after
@@ -1266,6 +1419,44 @@ function cpm_install( $id ) {
 			$say( 'WARNING: database version is ' . var_export( $st['db_option'], true ) . ' but ClassicPress expects ' . $st['db_files'] . '. Open ' . $url . '/wp-admin/upgrade.php in a browser and click the update button, then click Lock.' );
 		}
 
+		// Does the site still work? If converting broke it, put the old core back now,
+		// before locking, so visitors see a working site again within a minute.
+		cpm_job_note( $id, 'Checking that the site works on ClassicPress.' );
+		$probe           = $site;
+		$probe['status'] = $st;
+		$after           = cpm_site_health( $probe );
+		if ( $after && ! $before ) {
+			$say( 'After converting, ' . $after . '. Putting the old core back.' );
+			cpm_job_note( $id, 'Asking the site to roll back to backup ' . $backup . '.', true );
+			try {
+				$rb  = cpm_call( $site, 'restore_core', array( 'backup' => $backup, 'job' => $token ), 600 );
+				$log = array_merge( $log, $rb['log'] );
+			} catch ( Exception $e ) {
+				$log = array_merge( $log, $e instanceof CPM_Agent_Error ? $e->agent_log : array() );
+				throw new CPM_Site_Broken( 'Converting broke the site: ' . $after . '. The automatic rollback failed: ' . preg_replace( '/^Agent: /', '', $e->getMessage() ) . ' The old core is in wp-content/cpga-data/backups/' . $backup . '/core on the site; see "Restoring from a backup by hand" in the README.' );
+			}
+			cpm_job_note( $id, 'Checking the site again.' );
+			sleep( 3 ); // let PHP's cache on the host notice the old files
+			$again = cpm_site_health( $probe );
+			$s     = cpm_sites()[ $id ];
+			$s['convert_blocked'] = array( 'time' => time(), 'problem' => $after, 'version' => $rel['version'] );
+			cpm_save_site( $id, $s );
+			try {
+				cpm_refresh( $id );
+			} catch ( Exception $e ) {
+				$say( 'Could not check the site afterwards: ' . $e->getMessage() );
+			}
+			foreach ( $log as $line ) {
+				cpm_log( $site['label'] . ': ' . $line );
+			}
+			throw new CPM_Site_Broken( 'Converting to ClassicPress ' . $rel['version'] . ' broke the site: ' . $after . '. The site was put back to ' . $rb['result']['restored']
+				. ( $again ? ', but it still has a problem: ' . $again . '.' : ' and works again.' )
+				. ' Fix or remove the plugin or theme the error names, then click Convert again.' );
+		}
+		if ( ! $after ) {
+			$say( 'The home page and login page load normally on ClassicPress.' );
+		}
+
 		cpm_job_note( $id, 'Locking the site.' );
 		$out = cpm_call( $site, 'lock' );
 		$log = array_merge( $log, $out['log'] );
@@ -1274,16 +1465,24 @@ function cpm_install( $id ) {
 		$site            = $sites[ $id ];
 		$site['managed'] = true;
 		cpm_save_site( $id, $site );
-		cpm_job_note( $id, 'Checking the site.' );
+		cpm_job_note( $id, 'Checking the site, including its home page and login page.' );
 		cpm_refresh( $id );
 		foreach ( $log as $line ) {
 			cpm_log( $site['label'] . ': ' . $line );
 		}
-		cpm_job_finish( $id, true, 'Done: ClassicPress ' . $rel['version'] . ' is installed and the site is locked.', $log );
+		// Broken before and still broken: the conversion is kept (it isn't the cause), but
+		// it isn't reported as a success either.
+		$done = cpm_sites()[ $id ];
+		if ( ! empty( $done['health']['problem'] ) ) {
+			throw new CPM_Site_Broken( 'ClassicPress ' . $rel['version'] . ' is installed and the site is locked, but ' . $done['health']['problem'] . '. '
+				. ( $before ? 'It had a problem before converting too (' . $before . '), so the conversion was kept. ' : 'It loaded right after converting, so the conversion was kept; click Check to see whether the problem lasts. ' )
+				. 'Fix the plugin or theme the error names, then click Check.' );
+		}
+		cpm_job_finish( $id, true, 'Done: ClassicPress ' . $rel['version'] . ' is installed, the site is locked, and its pages load.', $log );
 		return $log;
 	} catch ( Exception $e ) {
 		$log = array_merge( $log, $e instanceof CPM_Agent_Error ? $e->agent_log : array() );
-		cpm_job_finish( $id, false, 'Stopped: ' . $e->getMessage(), $log );
+		cpm_job_finish( $id, false, ( $e instanceof CPM_Site_Broken ? '' : 'Stopped: ' ) . $e->getMessage(), $log );
 		throw $e;
 	}
 }

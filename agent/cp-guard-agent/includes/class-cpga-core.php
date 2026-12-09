@@ -9,7 +9,7 @@
  * which worker.php runs only after loading WordPress.
  *
  * @package   ClassicPressGuardAgent
- * @author    Carlton Web Development
+ * @author    Danny Carlton <https://dannycarlton.com>
  * @license   GPL-2.0-or-later
  * @link      https://github.com/DannyCarlton/ClassicPressManager
  */
@@ -20,7 +20,7 @@ class CPGA_Auth_Error extends RuntimeException {}
 
 class CPGA_Core {
 
-	const VERSION      = '1.2.0';
+	const VERSION      = '1.3.0';
 	const GUARD_BEGIN  = '// BEGIN ClassicPress Guard';
 	const GUARD_END    = '// END ClassicPress Guard';
 	const MU_FILE      = 'cp-guard-agent-guard.php';
@@ -244,6 +244,11 @@ class CPGA_Core {
 				);
 			case 'progress':
 				return $this->progress_report();
+			case 'restore_core':
+				return $this->restore_core(
+					isset( $params['backup'] ) ? (string) $params['backup'] : '',
+					isset( $params['job'] ) ? (string) $params['job'] : ''
+				);
 			case 'plugins':
 				return $this->plugins_report( ! empty( $params['refresh'] ) );
 			case 'plugin_update':
@@ -256,6 +261,8 @@ class CPGA_Core {
 				return $this->theme_update( isset( $params['theme'] ) ? (string) $params['theme'] : '', isset( $params['job'] ) ? (string) $params['job'] : '' );
 			case 'theme_restore':
 				return $this->theme_restore( isset( $params['theme'] ) ? (string) $params['theme'] : '' );
+			case 'theme_delete':
+				return $this->theme_delete( isset( $params['themes'] ) ? (array) $params['themes'] : array() );
 			case 'lock':
 				return $this->lock();
 			case 'unlock':
@@ -479,7 +486,7 @@ class CPGA_Core {
 			'agent'           => self::VERSION,
 			'agent_files'     => self::agent_fingerprint(),
 			// What this agent can do, so the manager doesn't depend on version numbers alone.
-			'features'        => array( 'plugins', 'themes', 'agent_update' ),
+			'features'        => array( 'plugins', 'themes', 'theme_remove', 'agent_update', 'core_rollback' ),
 			'php'             => PHP_VERSION,
 			'time'            => time(),
 			'software'        => $v['cp'] ? 'ClassicPress' : 'WordPress',
@@ -1280,6 +1287,23 @@ class CPGA_Core {
 			$old = $this->read_version();
 			file_put_contents( $bdir . '/README.txt', 'Backup made ' . gmdate( 'c' ) . ' before installing ClassicPress ' . $new['cp']
 				. ' over ' . ( $old['cp'] ? 'ClassicPress ' . $old['cp'] : 'WordPress ' . $old['wp'] ) . ".\ncore/ holds the old core files; database.sql.gz holds $n tables.\n" );
+			// What restore_core() needs to undo this install exactly.
+			$dbv = null;
+			try {
+				$db  = $this->db();
+				$o   = $this->options( $db, array( 'db_version' ) );
+				$dbv = isset( $o['db_version'] ) ? $o['db_version'] : null;
+				$db->close();
+			} catch ( Exception $e ) {
+				// The dump above worked, so this won't fail; without it a rollback leaves db_version alone.
+			}
+			file_put_contents( $bdir . '/info.json', json_encode( array(
+				'time'       => time(),
+				'from'       => $old,
+				'to'         => $new['cp'],
+				'db_option'  => $dbv,
+				'was_locked' => 'locked' === $this->lock_report()['state'],
+			), JSON_UNESCAPED_SLASHES ) );
 			$this->note( "Backed up $n database tables and wp-config.php to wp-content/cpga-data/backups/$stamp." );
 		} catch ( Exception $e ) {
 			self::rrmdir( $tmp );
@@ -1348,6 +1372,103 @@ class CPGA_Core {
 			'installed' => $new['cp'],
 			'db_target' => $new['db'],
 			'backup'    => $stamp,
+		);
+	}
+
+	/**
+	 * Undo install_core(): put the old core files from a backup back into the site and
+	 * set the database version back. Used by the manager when a conversion or update
+	 * leaves a site that worked before unable to load. Every move is undone if any
+	 * fails, so the site is never left half-restored. Doesn't load WordPress.
+	 *
+	 * The database itself isn't re-imported: a conversion only changes the db_version
+	 * option (or adds to the schema, which older code ignores), and anything written to
+	 * the site in between would be lost. database.sql.gz stays in the backup for a full
+	 * restore by hand.
+	 */
+	public function restore_core( $stamp, $job = '' ) {
+		if ( ! preg_match( '/^\d{8}-\d{6}$/', (string) $stamp ) ) {
+			throw new RuntimeException( 'Not a backup name: ' . $stamp );
+		}
+		$bdir = $this->data . '/backups/' . $stamp;
+		$info = json_decode( (string) @file_get_contents( $bdir . '/info.json' ), true );
+		$names = is_dir( $bdir . '/core' ) ? array_values( array_diff( (array) scandir( $bdir . '/core' ), array( '.', '..' ) ) ) : array();
+		if ( ! is_array( $info ) || ! in_array( 'wp-admin', $names, true ) || ! in_array( 'wp-includes', $names, true ) ) {
+			throw new RuntimeException( 'Backup ' . $stamp . ' can\'t be rolled back automatically: it has no info.json, or its core files were already put back.' );
+		}
+		@set_time_limit( 0 );
+		$this->progress_start( $job );
+		$this->set_core_perms( false );
+		$aside = $bdir . '/replaced-' . gmdate( 'Ymd-His' );
+		if ( ! @mkdir( $aside, 0750, true ) ) {
+			$this->progress_finish( false, 'Could not create ' . $aside . '.' );
+			throw new RuntimeException( 'Could not create ' . $aside );
+		}
+		$out = array();
+		$in  = array();
+		try {
+			$this->note( 'Moving the new core files aside.' );
+			foreach ( $names as $name ) {
+				$p = $this->root . '/' . $name;
+				if ( file_exists( $p ) ) {
+					if ( ! @rename( $p, $aside . '/' . $name ) ) {
+						throw new RuntimeException( 'Could not move ' . $name . ' aside.' );
+					}
+					$out[] = $name;
+				}
+			}
+			$this->note( 'Putting the old core files back from backup ' . $stamp . '.' );
+			foreach ( $names as $name ) {
+				if ( ! @rename( $bdir . '/core/' . $name, $this->root . '/' . $name ) ) {
+					throw new RuntimeException( 'Could not put ' . $name . ' back.' );
+				}
+				$in[] = $name;
+			}
+		} catch ( Exception $e ) {
+			foreach ( array_reverse( $in ) as $name ) {
+				@rename( $this->root . '/' . $name, $bdir . '/core/' . $name );
+			}
+			foreach ( array_reverse( $out ) as $name ) {
+				@rename( $aside . '/' . $name, $this->root . '/' . $name );
+			}
+			@rmdir( $aside );
+			$this->guard_log( 'Core rollback to backup ' . $stamp . ' FAILED and was undone: ' . $e->getMessage() );
+			$this->progress_finish( false, 'The rollback failed, so nothing was changed: ' . $e->getMessage() );
+			throw new RuntimeException( 'The rollback failed, so nothing was changed: ' . $e->getMessage() );
+		}
+		if ( function_exists( 'opcache_reset' ) ) {
+			@opcache_reset();
+		}
+
+		if ( isset( $info['db_option'] ) && null !== $info['db_option'] && '' !== (string) $info['db_option'] ) {
+			try {
+				$db     = $this->db();
+				$prefix = $this->read_config()['prefix'];
+				$v      = (string) $info['db_option'];
+				$stmt   = $db->prepare( "UPDATE `{$prefix}options` SET option_value = ? WHERE option_name = 'db_version'" );
+				$stmt->bind_param( 's', $v );
+				$stmt->execute();
+				$db->close();
+				$this->note( 'Set the database version back to ' . $v . '.' );
+			} catch ( Exception $e ) {
+				$this->note( 'Could not set the database version back (' . $e->getMessage() . '). The dashboard may ask to update the database; that is safe.' );
+			}
+		}
+
+		self::rrmdir( $aside ); // the core that broke the site; the release can be downloaded again
+		if ( ! empty( $info['was_locked'] ) ) {
+			$this->set_core_perms( true );
+			$this->note( 'Made the core files read-only again, as they were before.' );
+		}
+		@file_put_contents( $bdir . '/README.txt', 'Rolled back ' . gmdate( 'c' ) . ": the old core files were moved back into the site, so core/ is empty now.\n", FILE_APPEND );
+		$v     = $this->read_version();
+		$label = $v['cp'] ? 'ClassicPress ' . $v['cp'] : 'WordPress ' . $v['wp'];
+		$this->guard_log( 'Core rolled back to ' . $label . ' from backup ' . $stamp . ' by ClassicPress Manager' );
+		$this->note( 'The site is back on ' . $label . '.' );
+		$this->progress_finish( true, 'Finished on the site.' );
+		return array(
+			'restored' => $label,
+			'backup'   => $stamp,
 		);
 	}
 
@@ -1773,6 +1894,8 @@ class CPGA_Core {
 				'requires'         => $requires,
 				'too_new'          => '' !== $requires && version_compare( $requires, $wpv, '>' ),
 				'error'            => is_wp_error( $errors ) ? $errors->get_error_message() : null,
+				// The theme WordPress switches to if the active one goes missing; keep it as a fallback.
+				'is_default'       => defined( 'WP_DEFAULT_THEME' ) && WP_DEFAULT_THEME === $slug,
 				'update'           => null,
 			);
 			if ( isset( $resp[ $slug ] ) ) {
@@ -1950,6 +2073,104 @@ class CPGA_Core {
 		);
 	}
 
+	/** Installed themes from their style.css headers, without WordPress: folder => name, version, template. */
+	private function theme_dirs() {
+		$out = array();
+		foreach ( (array) glob( $this->content . '/themes/*', GLOB_ONLYDIR ) as $dir ) {
+			if ( ! is_file( $dir . '/style.css' ) ) {
+				continue;
+			}
+			$head = (string) @file_get_contents( $dir . '/style.css', false, null, 0, 8192 );
+			$out[ basename( $dir ) ] = array(
+				'name'     => preg_match( '/^[ \t\/*#@]*Theme Name:\s*(.+)$/mi', $head, $m ) ? trim( $m[1] ) : basename( $dir ),
+				'version'  => preg_match( '/^[ \t\/*#@]*Version:\s*(.+)$/mi', $head, $m ) ? trim( $m[1] ) : '',
+				'template' => preg_match( '/^[ \t\/*#@]*Template:\s*([A-Za-z0-9._-]+)/mi', $head, $m ) ? trim( $m[1] ) : '',
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * Remove themes the site doesn't use. Each folder is moved into cpga-data/theme-backups,
+	 * where theme_restore() can put it back, not deleted. Refuses the active theme, its
+	 * parent, the parent of a child theme that stays, and multisite networks (another
+	 * site may use the theme). Works without WordPress.
+	 */
+	public function theme_delete( array $slugs ) {
+		$slugs = array_values( array_unique( array_map( 'strval', $slugs ) ) );
+		if ( ! $slugs ) {
+			throw new RuntimeException( 'No themes were named.' );
+		}
+		foreach ( $slugs as $s ) {
+			self::check_theme_slug( $s );
+		}
+		if ( preg_match( "/define\\s*\\(\\s*['\"]MULTISITE['\"]\\s*,\\s*true/i", (string) @file_get_contents( $this->config_file() ) ) ) {
+			throw new RuntimeException( 'This is a multisite network, where another site may use these themes, so they aren\'t removed from here.' );
+		}
+		$db      = $this->db();
+		$opt     = $this->options( $db, array( 'stylesheet', 'template' ) );
+		$db->close();
+		$active  = isset( $opt['stylesheet'] ) ? (string) $opt['stylesheet'] : '';
+		$aparent = isset( $opt['template'] ) ? (string) $opt['template'] : '';
+		$all     = $this->theme_dirs();
+		foreach ( $slugs as $s ) {
+			if ( ! isset( $all[ $s ] ) ) {
+				throw new RuntimeException( 'There is no theme ' . $s . ' in wp-content/themes.' );
+			}
+			if ( $s === $active ) {
+				throw new RuntimeException( $all[ $s ]['name'] . ' is the active theme, so it can\'t be removed.' );
+			}
+			if ( $s === $aparent ) {
+				throw new RuntimeException( $all[ $s ]['name'] . ' is the parent of the active theme, so it can\'t be removed.' );
+			}
+			foreach ( $all as $other => $t ) {
+				if ( $t['template'] === $s && $other !== $s && ! in_array( $other, $slugs, true ) ) {
+					throw new RuntimeException( $all[ $s ]['name'] . ' is the parent of ' . $t['name'] . ', which stays. Remove both, or neither.' );
+				}
+			}
+		}
+
+		$this->ensure_data_dir();
+		$stamp   = gmdate( 'Ymd-His' );
+		$removed = array();
+		foreach ( $slugs as $s ) {
+			$name = $all[ $s ]['name'];
+			$bdir = $this->data . '/theme-backups/' . $s . '-' . $stamp;
+			if ( ! @mkdir( $bdir, 0750, true ) ) {
+				throw new RuntimeException( ( $removed ? 'Removed ' . implode( ', ', $removed ) . '; then could' : 'Could' ) . ' not create ' . $bdir . '.' );
+			}
+			file_put_contents( $bdir . '/info.json', json_encode( array(
+				'stylesheet' => $s,
+				'name'       => $name,
+				'version'    => $all[ $s ]['version'],
+				'dest'       => $this->content . '/themes/' . $s,
+				'active'     => false,
+				'removed'    => true,
+				'time'       => time(),
+			), JSON_UNESCAPED_SLASHES ) );
+			if ( ! @rename( $this->content . '/themes/' . $s, $bdir . '/files' ) ) {
+				@unlink( $bdir . '/info.json' );
+				@rmdir( $bdir );
+				throw new RuntimeException( ( $removed ? 'Removed ' . implode( ', ', $removed ) . '; then could' : 'Could' ) . ' not move ' . $name . ' out of wp-content/themes (a file in it may be open or read-only).' );
+			}
+			$removed[] = $name;
+			$this->prune_theme_backups( $s );
+			$this->guard_log( 'Theme ' . $name . ' removed by ClassicPress Manager (moved to theme-backups/' . basename( $bdir ) . ')' );
+			$this->note( 'Removed ' . $name . ' (moved to wp-content/cpga-data/theme-backups/' . basename( $bdir ) . ').' );
+		}
+
+		// WordPress remembers where each theme lives; forget it so the removed ones disappear at once.
+		try {
+			$db     = $this->db();
+			$prefix = $this->read_config()['prefix'];
+			$db->query( "DELETE FROM `{$prefix}options` WHERE option_name IN ('_site_transient_theme_roots', '_site_transient_timeout_theme_roots')" );
+			$db->close();
+		} catch ( Exception $e ) {
+			// WordPress rebuilds it within the hour anyway.
+		}
+		return array( 'removed' => $removed );
+	}
+
 	/** Keep the 3 newest backups of each theme. */
 	private function prune_theme_backups( $slug ) {
 		$dirs = glob( $this->data . '/theme-backups/' . $slug . '-*', GLOB_ONLYDIR );
@@ -1972,7 +2193,8 @@ class CPGA_Core {
 /**
  * Plugin Name: ClassicPress Guard (core lock)
  * Description: Blocks core updates that don't come through ClassicPress Manager and records who tried. Installed by ClassicPress Guard Agent; edits to this file are overwritten.
- * Author: Carlton Web Development
+ * Author: Danny Carlton
+ * Author URI: https://dannycarlton.com
  * License: GPL-2.0-or-later
  */
 

@@ -52,4 +52,9 @@ return array(
 	// 'auto' works out whether the manager is on a private network (home/office) or a
 	// public server, and shows what that means on the page. 'local' or 'public' overrides it.
 	'network'       => 'auto',
-);
+
+	// Where the manager looks for newer releases of itself (GitHub "owner/repository").
+	// Only change this for a fork that publishes its own signed releases; its
+	// lib/release-key.php must then hold that fork's public key.
+	'update_repo'   => 'DannyCarlton/ClassicPressManager',
+); 

@@ -17,11 +17,17 @@ The manager always starts the conversation, so it can sit on a home or office ne
 
 ## What a conversion does
 
-1. The agent downloads the ClassicPress release straight from GitHub (it refuses any address that isn't a ClassicPress release).
-2. It backs up the site's database tables and `wp-config.php` into `wp-content/cpga-data/backups/<date-time>/`.
-3. It moves the old `wp-admin`, `wp-includes` and root core files into that backup and copies ClassicPress in. `wp-config.php`, `.htaccess` and `wp-content` are not touched. If any step fails, the old core is put back.
-4. The manager loads the site's `wp-admin/upgrade.php` to bring the database to ClassicPress's version (it waits and retries once if the host's PHP cache still serves the old files), and checks the result.
-5. The site is locked.
+1. The manager loads the site's home page and login page to see whether the site works before anything changes.
+2. The agent downloads the ClassicPress release straight from GitHub (it refuses any address that isn't a ClassicPress release).
+3. It backs up the site's database tables and `wp-config.php` into `wp-content/cpga-data/backups/<date-time>/`.
+4. It moves the old `wp-admin`, `wp-includes` and root core files into that backup and copies ClassicPress in. `wp-config.php`, `.htaccess` and `wp-content` are not touched. If any step fails, the old core is put back.
+5. The manager loads the site's `wp-admin/upgrade.php` to bring the database to ClassicPress's version (it waits and retries once if the host's PHP cache still serves the old files), and checks the result.
+6. The manager loads the home page and login page again. **If they worked before and don't now** (typically a plugin or theme that only works on WordPress), the agent moves the old core files back and sets the database version back, so the site works again within a minute; the manager names the plugin or theme from the error message and leaves the site as it was. Auto-convert back then leaves that site alone until you click Convert again. If the site already had a problem before, the conversion is kept, since it didn't cause it.
+7. Otherwise the site is locked.
+
+The rollback puts back core files only. The database isn't re-imported, because a conversion only changes the database version (or adds to the schema, which older code ignores) and anything written to the site in the meantime would be lost; the full dump stays in the backup. Converting needs an agent that can roll back: on a site with an older agent, click **Update agent** first.
+
+To see the rollback work on a test site, put an empty `cpm-test-marker.txt` in its `wp-includes` folder and `tests/cpm-test-breaks-after-convert.php` in `wp-content/mu-plugins`, then convert (or update ClassicPress). The test plugin breaks the site only once the old `wp-includes` has been swapped out, so the conversion is rolled back. Rename the test plugin to `.off` and convert again: it goes through.
 
 The agent keeps the 3 newest backups.
 
@@ -48,7 +54,15 @@ While a site is locked, WordPress hides every plugin and theme update. Each site
 * The Themes box lists every installed theme and labels the **Active** theme, the **Parent of the active theme**, **Child of …** themes, and **Block themes**. ClassicPress can't display block themes, so a theme update that would turn the theme in use into one is reversed. Parent themes are updated before child themes. Themes WordPress calls broken (often a block-theme parent of the active child theme) are listed too; WordPress doesn't check those for updates.
 * On the site's own Plugins and Themes screens, a notice explains why updates are hidden and lists the ones available.
 
-Theme updates need the current agent; the Themes box says so until **Update agent** has been clicked for that site.
+**Removing themes.** WordPress only deletes themes one at a time, from each theme's details screen, and not at all while the site is locked. The Themes box has **Remove** on every theme the site doesn't use, and **Remove unused** for all of them at once. The active theme, its parent, and a parent whose child theme stays are never removed; Remove unused also keeps WordPress's default theme (tagged **Fallback**), which WordPress switches to if the active theme ever goes missing. A removed theme is moved into `wp-content/cpga-data/theme-backups` (3 kept per theme), not deleted, and if the site stops loading afterwards the themes go back at once. Multisite networks are left alone, since another site may use the theme.
+
+Theme updates and removal need the current agent; the Themes box says so until **Update agent** has been clicked for that site.
+
+## Site health
+
+The agent answering doesn't mean the site works: the agent doesn't load WordPress, so a plugin or theme can stop every page with a PHP error while the site still looks fine to the manager. Every Check (and the scheduled check) therefore also loads the home page and the login page. A PHP error, a server error, or a blank home page marks the site **not working**, raises one alert (emailed by the scheduled check), and names the plugin or theme when the error message gives its path. Converting a site to ClassicPress ends with the same check, so a plugin that only works on WordPress shows up right away instead of after the next visitor complains.
+
+To see it work, copy `tests/cpm-test-language-attributes.php` into a test site's `wp-content/mu-plugins` and click **Check**; rename it to `.off` and click **Check** again. It breaks a ClassicPress site the same way the OG plugin did: it hooks `language_attributes` for two arguments, and ClassicPress 2 passes one.
 
 ## Blocked plugins
 
@@ -112,6 +126,40 @@ To change the password or storage later, rename `config.php` and open the manage
 
 Install the agent while the site's dashboard can still install plugins. If `DISALLOW_FILE_MODS` is already set, upload the `cp-guard-agent` folder to `wp-content/plugins/` by FTP or the host's file manager instead.
 
+## Updating the manager
+
+Every manager checks this repository's GitHub Releases (cached for 6 hours, and whenever you click **Check GitHub now**). When a newer release is out, the page shows **Update manager to X**, and the scheduled check emails you once about it. Nothing installs by itself.
+
+Clicking it:
+
+1. Downloads the release's `classicpressmanager-X.zip` and `.zip.sig`, only from this repository's release page.
+2. Checks the signature against the release key in `lib/release-key.php` of the version you have. A release can only come from whoever holds the matching private key, so even someone who took over the GitHub account couldn't push code to your manager, or through it to your sites.
+3. Refuses anything that isn't newer, contains `config.php` or data files, or has a PHP syntax error.
+4. Backs up every file it replaces to `<data folder>/manager-backups/` (3 kept), installs, then loads the new version. If it doesn't load, the old files go back at once.
+5. Never touches `config.php` or the data folder. The agent folder is replaced as a whole, so afterwards each site's row offers **Update agent** if the agent changed.
+
+A manager that's a git checkout updates with `git pull` instead, and says so. Self-update also needs PHP's sodium, zip and tokenizer extensions, and a manager folder PHP can write to; the page says which is missing.
+
+### Publishing a release (maintainer)
+
+Once, on the computer you release from:
+
+```
+php tools/release.php keygen
+```
+
+This writes the private key to `.cpm-release.key` in your user folder, and the public key to `lib/release-key.php`. Commit `lib/release-key.php`. Keep the private key off GitHub and out of any shared or synced folder, and keep a private backup: without it you can't sign releases, and managers would have to be updated by hand once with a new key.
+
+For each release:
+
+1. Set the version in `lib/functions.php` (`CPM_VERSION`), and if the agent changed, in the agent (`CPGA_Core::VERSION`, the plugin header, `readme.txt`). Commit.
+2. `php tools/release.php build` writes `dist/classicpressmanager-X.zip` and `.zip.sig`.
+3. On GitHub, create a release tagged `vX` and attach both files (the build prints the `gh release create` command).
+
+`php tools/release.php verify dist/classicpressmanager-X.zip` checks a zip against the committed public key.
+
+A fork that publishes its own releases sets `'update_repo'` in `config.php` and ships its own `lib/release-key.php`.
+
 ## Scheduled check
 
 `check.php` checks every site, re-locks any managed site whose lock is broken or whose unlock ran out, and prints alerts (nothing when all is well). With `alert_email` set it also emails them.
@@ -161,4 +209,4 @@ GPL-2.0-or-later, like WordPress and ClassicPress. See `LICENSE`.
 
 The logo (`logo.svg`, a hand holding a quill) and the page design are original work under the same license. ClassicPress Manager is an independent project, not made by the ClassicPress team; it uses ClassicPress's brand colors but not the ClassicPress feather or logo, which ClassicPress doesn't allow third parties to use.
 
-By Danny Carlton / Carlton Web Development.
+By [Danny Carlton](https://dannycarlton.com).

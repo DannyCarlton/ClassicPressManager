@@ -6,5 +6,5 @@ DirectoryIndex index.php
 <FilesMatch "^(config|config\.sample|check)\.php$">
 	Require all denied
 </FilesMatch>
-RedirectMatch 403 /(data|lib|agent)(/|$)
+RedirectMatch 403 /(data|lib|agent|tools|tests|dist)(/|$)
 RedirectMatch 403 /\.git

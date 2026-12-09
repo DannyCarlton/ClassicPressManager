@@ -4,7 +4,7 @@
  * running the ClassicPress Guard Agent.
  *
  * @package ClassicPressManager
- * @author  Carlton Web Development
+ * @author  Danny Carlton <https://dannycarlton.com>
  * @license GPL-2.0-or-later
  * @link    https://github.com/DannyCarlton/ClassicPressManager
  */
@@ -15,6 +15,17 @@ header( 'X-Frame-Options: DENY' );
 header( 'X-Content-Type-Options: nosniff' );
 header( 'Referrer-Policy: no-referrer' );
 header( 'Cache-Control: no-store' );
+
+// A just-installed update asks this address whether the new code loads (see
+// cpm_update_selfcheck()). No login: it only answers with the version, and only to
+// the random one-time token the updater stored a moment earlier.
+if ( isset( $_GET['selfcheck'] ) && cpm_config( 'configured' ) ) {
+	header( 'Content-Type: application/json; charset=utf-8' );
+	$cpm_sc = cpm_store()->get( 'selfcheck' );
+	$cpm_ok = is_array( $cpm_sc ) && $cpm_sc['expires'] > time() && hash_equals( (string) $cpm_sc['token'], (string) $_GET['selfcheck'] );
+	echo json_encode( $cpm_ok ? array( 'ok' => true, 'version' => CPM_VERSION ) : array( 'ok' => false ) );
+	exit;
+}
 
 session_name( 'cpmanager' );
 session_set_cookie_params( array(
@@ -465,6 +476,21 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'theme updated.' ), $log );
 				break;
 
+			case 'theme_remove':
+			case 'themes_remove_unused':
+				if ( ! $site ) {
+					throw new RuntimeException( 'Unknown site.' );
+				}
+				$slugs = 'theme_remove' === $action
+					? array( isset( $_POST['theme'] ) ? (string) $_POST['theme'] : '' )
+					: array_keys( cpm_unused_themes( $site ) );
+				if ( ! $slugs ) {
+					throw new RuntimeException( 'There are no unused themes to remove.' );
+				}
+				$res = cpm_theme_remove( $id, $slugs );
+				cpm_flash( 'good', $label . ': removed ' . implode( ', ', $res['removed'] ) . '. Each was moved to wp-content/cpga-data/theme-backups on the site, so it can be put back.', $res['log'] );
+				break;
+
 			case 'theme_update_all':
 				$log  = cpm_theme_update_all( $id );
 				$job  = cpm_job( $id );
@@ -485,7 +511,23 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 
 			case 'release':
 				$rel = cpm_release( true );
-				cpm_flash( 'good', 'Latest ClassicPress release: ' . $rel['version'] . '.' );
+				$msg = 'Latest ClassicPress release: ' . $rel['version'] . '.';
+				try {
+					$mr   = cpm_manager_release( true );
+					$msg .= ' ' . ( cpm_manager_update_available( $mr )
+						? 'ClassicPress Manager ' . $mr['version'] . ' is available (this is ' . CPM_VERSION . ').'
+						: ( $mr['version'] ? 'ClassicPress Manager ' . CPM_VERSION . ' is up to date.' : 'No ClassicPress Manager release is published on GitHub yet.' ) );
+				} catch ( Exception $e ) {
+					$msg .= ' ' . $e->getMessage();
+				}
+				cpm_flash( 'good', $msg );
+				break;
+
+			case 'manager_update':
+				$log  = cpm_manager_update();
+				$job  = cpm_job( 'manager' );
+				$last = $job ? end( $job['lines'] ) : null;
+				cpm_flash( 'good', $last ? $last['text'] : 'The manager was updated.', $log );
 				break;
 		}
 	} catch ( Exception $e ) {
@@ -495,7 +537,7 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 	}
 	if ( $ajax ) {
 		header( 'Content-Type: application/json; charset=utf-8' );
-		echo json_encode( array( 'done' => true, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'theme_update', 'theme_update_all', 'agent_update' ), true ) ? cpm_job_report( $id ) : null ) );
+		echo json_encode( array( 'done' => true, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'theme_update', 'theme_update_all', 'agent_update', 'manager_update' ), true ) ? cpm_job_report( $id ) : null ) );
 		exit;
 	}
 	cpm_redirect();
@@ -517,8 +559,11 @@ $flash = isset( $_SESSION['flash'] ) ? $_SESSION['flash'] : array();
 unset( $_SESSION['flash'] );
 $csrf = cpm_csrf();
 
-$count = array( 'ClassicPress' => 0, 'WordPress' => 0, 'locked' => 0, 'alerts' => 0 );
+$count = array( 'ClassicPress' => 0, 'WordPress' => 0, 'locked' => 0, 'alerts' => 0, 'down' => 0 );
 foreach ( $sites as $s ) {
+	if ( ! empty( $s['health']['problem'] ) ) {
+		$count['down']++;
+	}
 	if ( isset( $s['status']['software'] ) ) {
 		$count[ $s['status']['software'] ]++;
 		if ( 'locked' === $s['status']['lock']['state'] ) {
@@ -538,6 +583,7 @@ cpm_page_start( 'Sites', array( 'shell' => true, 'alerts' => $count['alerts'] ) 
 		<span class="chip <?php echo $count['ClassicPress'] ? 'good' : ''; ?>"><?php echo $count['ClassicPress']; ?> ClassicPress</span>
 		<span class="chip <?php echo $count['WordPress'] ? 'bad' : ''; ?>"><?php echo $count['WordPress']; ?> WordPress</span>
 		<span class="chip"><?php echo $count['locked']; ?> locked</span>
+		<?php if ( $count['down'] ) : ?><span class="chip bad"><?php echo $count['down']; ?> not working</span><?php endif; ?>
 		<?php if ( $count['alerts'] ) : ?><span class="chip bad"><?php echo $count['alerts']; ?> alert<?php echo 1 === $count['alerts'] ? '' : 's'; ?></span><?php endif; ?>
 	</div>
 </div>
@@ -564,6 +610,48 @@ cpm_page_start( 'Sites', array( 'shell' => true, 'alerts' => $count['alerts'] ) 
 		<span class="bad"><?php echo h( $rel_err ); ?></span>
 	<?php endif; ?>
 	<form method="post" class="inline"><input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>"><button class="btn small" name="action" value="release">Check GitHub now</button></form>
+</section>
+
+<?php
+$mrel     = null;
+$mrel_err = null;
+try {
+	$mrel = cpm_manager_release();
+} catch ( Exception $e ) {
+	$mrel_err = $e->getMessage();
+}
+$m_avail = cpm_manager_update_available( $mrel );
+$m_block = cpm_self_update_blocker();
+?>
+<section class="card release<?php echo $m_avail ? ' mgr-new' : ''; ?>">
+	<b>ClassicPress Manager <?php echo h( CPM_VERSION ); ?></b>
+	<?php if ( $m_avail ) : ?>
+		<span class="warn"><b>Version <?php echo h( $mrel['version'] ); ?> is available.</b></span>
+		<?php if ( $mrel['url'] ) : ?><a href="<?php echo h( $mrel['url'] ); ?>" target="_blank" rel="noopener">Release notes</a><?php endif; ?>
+		<?php if ( $m_block ) : ?>
+			<span class="muted small"><?php echo h( $m_block ); ?></span>
+		<?php elseif ( '' === $mrel['zip'] || '' === $mrel['sig'] ) : ?>
+			<span class="muted small">It has no signed package attached, so it can&rsquo;t be installed from here.</span>
+		<?php else : ?>
+			<form method="post" class="inline js-job" data-action="manager_update" data-title="<?php echo h( 'Updating ClassicPress Manager to ' . $mrel['version'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Update ClassicPress Manager from ' . CPM_VERSION . ' to ' . $mrel['version'] . "?\n\nThe download is checked against the release key this manager trusts and every PHP file is checked for errors before anything changes. The current files are backed up; config.php and the data folder aren't touched. If the new version doesn't load, the old one goes back. Afterwards, sites offer Update agent if the agent changed." ) ); ?>);">
+				<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+				<input type="hidden" name="site" value="manager">
+				<button class="btn small primary" name="action" value="manager_update">Update manager to <?php echo h( $mrel['version'] ); ?></button>
+			</form>
+		<?php endif; ?>
+		<?php if ( '' !== trim( (string) $mrel['notes'] ) ) : ?>
+			<details class="mgr-notes"><summary class="small">What&rsquo;s new</summary><pre class="log"><?php echo h( $mrel['notes'] ); ?></pre></details>
+		<?php endif; ?>
+	<?php elseif ( $mrel && $mrel['version'] ) : ?>
+		<span class="muted">is the latest release. Checked <?php echo h( cpm_when( $mrel['checked'] ) ); ?>.</span>
+	<?php elseif ( $mrel ) : ?>
+		<span class="muted">No release is published on GitHub yet (<?php echo h( cpm_update_repo() ); ?>). Checked <?php echo h( cpm_when( $mrel['checked'] ) ); ?>.</span>
+	<?php else : ?>
+		<span class="bad small"><?php echo h( $mrel_err ); ?></span>
+	<?php endif; ?>
+	<?php if ( $m_block && ! $m_avail && file_exists( CPM_ROOT . '/.git' ) ) : ?>
+		<span class="muted small">(git checkout: updates with git pull)</span>
+	<?php endif; ?>
 </section>
 
 <?php
@@ -792,7 +880,7 @@ ob_start();
 					</form>
 				<?php endif; ?>
 				<?php if ( $st && ( $is_wp || $older ) && $release ) : ?>
-					<form method="post" class="js-install" data-title="<?php echo h( ( $is_wp ? 'Converting ' : 'Updating ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( ( $is_wp ? 'Convert ' : 'Update ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] . "?\n\nThe agent backs up the database and the current core first, swaps in ClassicPress, runs the database update and locks the site. Takes a minute or two; a window shows each step as it happens." ) ); ?>);">
+					<form method="post" class="js-install" data-title="<?php echo h( ( $is_wp ? 'Converting ' : 'Updating ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( ( $is_wp ? 'Convert ' : 'Update ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] . "?\n\nThe agent backs up the database and the current core first, swaps in ClassicPress and runs the database update. The manager then loads the home page and login page: if they worked before and don't now, the old core goes back at once. Otherwise the site is locked. Takes a minute or two; a window shows each step as it happens." ) ); ?>);">
 						<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 						<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 						<button class="btn small danger" name="action" value="install"><?php echo $is_wp ? 'Convert to ClassicPress ' : 'Update to '; ?><?php echo h( $release['version'] ); ?></button>
@@ -824,6 +912,19 @@ ob_start();
 		?>
 		<tr class="details-row">
 			<td colspan="5">
+				<?php if ( ! empty( $s['convert_blocked'] ) ) : ?>
+					<div class="certbox">
+						<b>The last conversion was undone.</b> <?php echo h( 'On ' . cpm_when( $s['convert_blocked']['time'] ) . ', converting to ClassicPress ' . $s['convert_blocked']['version'] . ' broke the site, so the manager put the old core back. Reason: ' . $s['convert_blocked']['problem'] . '.' ); ?>
+						<div class="small">Fix or remove the plugin or theme the error names, then click Convert again. Until then, Auto-convert back leaves this site alone.</div>
+					</div>
+				<?php endif; ?>
+				<?php if ( ! empty( $s['health']['problem'] ) ) : ?>
+					<div class="downbox" role="alert">
+						<b>The site isn&rsquo;t working:</b> <?php echo h( $s['health']['problem'] ); ?>.
+						<span class="muted small"><?php echo h( 'Since ' . cpm_when( $s['health']['since'] ) . ', last checked ' . cpm_when( $s['health']['checked'] ) . '.' ); ?></span>
+						<div class="small">The agent still answers, because it doesn&rsquo;t load WordPress. Usually a plugin or theme that only works on WordPress is to blame. If the message names one, rename its folder in wp-content (by FTP or the host&rsquo;s file manager) or fix it, then click Check.</div>
+					</div>
+				<?php endif; ?>
 				<?php if ( ! empty( $s['cert_problem'] ) ) :
 					$cp      = $s['cert_problem'];
 					$changed = 'changed' === $cp['kind'];
@@ -968,6 +1069,22 @@ ob_start();
 									<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 									<button class="btn small" name="action" value="themes">Check theme updates</button>
 								</form>
+								<?php
+								$th_unused = cpm_agent_feature( $s, 'theme_remove' ) && $th && isset( $th['themes'][0]['is_default'] ) ? cpm_unused_themes( $s ) : array();
+								$th_keep   = array();
+								foreach ( $th_rows as $tr ) {
+									if ( ! isset( $th_unused[ $tr['stylesheet'] ] ) ) {
+										$th_keep[] = $tr['name'];
+									}
+								}
+								?>
+								<?php if ( $th_unused ) : ?>
+									<form method="post" class="inline" onsubmit="return confirm(<?php echo h( json_encode( 'Remove ' . count( $th_unused ) . ' unused theme' . ( 1 === count( $th_unused ) ? '' : 's' ) . ' from ' . $s['label'] . "?\n\n" . implode( "\n", $th_unused ) . "\n\nEach is moved to wp-content/cpga-data/theme-backups on the site (3 kept per theme), not deleted. These stay: " . implode( ', ', $th_keep ) . '.' ) ); ?>);">
+										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+										<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+										<button class="btn small" name="action" value="themes_remove_unused" title="Every theme except the active theme, its parent and WordPress's fallback theme">Remove unused (<?php echo count( $th_unused ); ?>)</button>
+									</form>
+								<?php endif; ?>
 								<?php if ( $th && $th_count['ready'] >= 2 ) : ?>
 									<form method="post" class="inline js-job" data-action="theme_update_all" data-title="<?php echo h( 'Updating ' . $th_count['ready'] . ' themes on ' . $s['label'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Update all ' . $th_count['ready'] . ' themes on ' . $s['label'] . "?\n\nThey are updated one at a time (parent themes before child themes), each backed up first and followed by a check that the site still loads. If one breaks the site, or turns the theme in use into a block theme, its old version goes back and the rest are left alone." ) ); ?>);">
 										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
@@ -991,6 +1108,7 @@ ob_start();
 											<?php if ( $tr['parent'] ) : ?><span class="tag" title="<?php echo h( 'Child theme: it uses ' . $tr['parent_name'] . ' for anything it doesn\'t override.' ); ?>">Child of <?php echo h( $tr['parent_name'] ); ?></span><?php endif; ?>
 											<?php if ( $tr['block'] ) : ?><span class="tag bad" title="Built from HTML templates with no index.php. ClassicPress can't display it: the front end comes out blank.">Block theme</span><?php endif; ?>
 											<?php if ( ! empty( $tr['error'] ) ) : ?><span class="tag" title="<?php echo h( 'WordPress reports: ' . $tr['error'] . ' WordPress doesn\'t check broken themes for updates.' ); ?>">WordPress calls it broken</span><?php endif; ?>
+											<?php if ( ! empty( $tr['is_default'] ) ) : ?><span class="tag" title="WordPress switches to this theme if the active theme ever goes missing, so Remove unused keeps it.">Fallback</span><?php endif; ?>
 											<?php if ( ! $used ) : ?><span class="muted small">(not in use)</span><?php endif; ?>
 										</td>
 										<td class="nowrap"><?php echo h( $u ? $tr['version'] . ' → ' . $u['version'] : $tr['version'] ); ?></td>
@@ -1008,9 +1126,29 @@ ob_start();
 												<span class="muted">Up to date.</span>
 											<?php endif; ?>
 										</td>
-										<td class="right">
+										<td class="right nowrap">
+											<?php
+											$kids = array();
+											foreach ( $th_rows as $other ) {
+												if ( $other['parent'] === $tr['stylesheet'] ) {
+													$kids[] = $other['name'];
+												}
+											}
+											?>
+											<?php if ( ! $used && cpm_agent_feature( $s, 'theme_remove' ) ) : ?>
+												<?php if ( $kids ) : ?>
+													<span class="muted small" title="<?php echo h( 'Remove ' . implode( ', ', $kids ) . ' first, or use Remove unused to remove them together.' ); ?>">parent of <?php echo h( implode( ', ', $kids ) ); ?></span>
+												<?php else : ?>
+													<form method="post" class="inline" onsubmit="return confirm(<?php echo h( json_encode( 'Remove ' . $tr['name'] . ' from ' . $s['label'] . "?\n\nIt's moved to wp-content/cpga-data/theme-backups on the site, not deleted." . ( ! empty( $tr['is_default'] ) ? "\n\nThis is WordPress's fallback theme: if the active theme ever goes missing, WordPress switches to it. Without it, the site would show a blank page instead." : '' ) ) ); ?>);">
+														<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+														<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+														<input type="hidden" name="theme" value="<?php echo h( $tr['stylesheet'] ); ?>">
+														<button class="btn small ghost" name="action" value="theme_remove">Remove</button>
+													</form>
+												<?php endif; ?>
+											<?php endif; ?>
 											<?php if ( $u && $u['ok'] ) : ?>
-												<form method="post" class="js-job" data-action="theme_update" data-title="<?php echo h( 'Updating ' . $tr['name'] . ' on ' . $s['label'] . ' (' . $tr['version'] . ' → ' . $u['version'] . ')' ); ?>">
+												<form method="post" class="js-job inline" data-action="theme_update" data-title="<?php echo h( 'Updating ' . $tr['name'] . ' on ' . $s['label'] . ' (' . $tr['version'] . ' → ' . $u['version'] . ')' ); ?>">
 													<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 													<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 													<input type="hidden" name="theme" value="<?php echo h( $tr['stylesheet'] ); ?>">
@@ -1078,7 +1216,7 @@ ob_start();
 	<pre class="log"><?php echo h( implode( "\n", cpm_log_tail( 60 ) ) ); ?></pre>
 </details>
 
-<p class="muted small foot">ClassicPress Manager <?php echo h( CPM_VERSION ); ?> · <a href="https://github.com/DannyCarlton/ClassicPressManager" target="_blank" rel="noopener">GitHub</a> · GPL-2.0-or-later</p>
+<p class="muted small foot">ClassicPress Manager <?php echo h( CPM_VERSION ); ?> by <a href="https://dannycarlton.com" target="_blank" rel="noopener">Danny Carlton</a> · <a href="https://github.com/DannyCarlton/ClassicPressManager" target="_blank" rel="noopener">GitHub</a> · GPL-2.0-or-later</p>
 <?php
 cpm_page_end();
 
@@ -1237,6 +1375,9 @@ details.card:not([open])>summary::after{background-image:url("data:image/svg+xml
 details.card>summary:hover::after{border-color:var(--cp-aqua)}
 .release{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .release b{color:var(--cp-violet)}
+.release.mgr-new{border-left:4px solid var(--warn)}
+.mgr-notes{flex-basis:100%}
+.mgr-notes summary{cursor:pointer;color:var(--cp-aqua)}
 
 /* Sites table */
 .table-card{padding:0}
@@ -1322,6 +1463,8 @@ dialog.job .panel-hdr{margin:0}
 .job-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 18px;border-top:1px solid var(--line);background:var(--card-hdr);border-radius:0 0 var(--radius) var(--radius)}
 @keyframes cpm-spin{to{transform:rotate(360deg)}}
 
+.downbox{border-left:4px solid var(--bad);background:#fcecea;border-radius:0 8px 8px 0;padding:8px 12px;margin-bottom:8px;font-size:13px}
+.downbox .small{margin-top:4px}
 .certbox{border-left:4px solid var(--warn);background:#fdf8ef;border-radius:0 8px 8px 0;padding:8px 12px;margin-bottom:8px;font-size:13px}
 .certbox p{margin:4px 0}
 .certbox dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:6px 0}
