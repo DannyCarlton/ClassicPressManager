@@ -1,5 +1,8 @@
 # ClassicPress Manager with Docker Compose.
 #
+# NOT TESTED YET: the Docker image is new in 1.3.2 and hasn't been run end to end.
+# See README, "Running in Docker".
+#
 #   docker compose up -d                      start it, then open http://localhost:8080/ and run setup
 #   docker compose pull && docker compose up -d   update to the newest release
 #   docker compose logs -f                    see the scheduled check's alerts

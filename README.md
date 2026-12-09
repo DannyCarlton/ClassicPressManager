@@ -125,6 +125,8 @@ To change the password or storage later, rename `config.php` and open the manage
 
 ## Running in Docker
 
+> **Not tested yet.** The Docker image is new in 1.3.2 and hasn't been built and run end to end. Its parts were checked separately (the signed-release download and signature check, and the manager working with its settings in the data volume), but not the image itself. Until this note is gone, use it to try the manager out, and report problems on GitHub Issues. For managing live sites, the regular install above is the tested way.
+
 The manager also comes as a Docker image: PHP 8.3 with Apache and every extension it needs, the scheduled check built in, and settings kept in a volume.
 
 ```
