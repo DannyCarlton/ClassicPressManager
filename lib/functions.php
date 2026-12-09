@@ -8,7 +8,7 @@
  * @link    https://github.com/DannyCarlton/ClassicPressManager
  */
 
-define( 'CPM_VERSION', '1.3.0' );
+define( 'CPM_VERSION', '1.3.1' );
 define( 'CPM_ROOT', dirname( __DIR__ ) );
 define( 'DAY_SECONDS_CPM', 86400 );
 
