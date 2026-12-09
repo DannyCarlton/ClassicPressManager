@@ -3,7 +3,7 @@
  * Plugin Name: ClassicPress Guard Agent
  * Plugin URI:  https://github.com/DannyCarlton/ClassicPressManager
  * Description: Connects this site to ClassicPress Manager, which can convert it to ClassicPress, lock its core files, and show any attempt to replace them.
- * Version:     1.1.0
+ * Version:     1.2.0
  * Author:      Carlton Web Development
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -55,6 +55,64 @@ add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), function ( $li
 	array_unshift( $links, '<a href="' . esc_url( admin_url( 'tools.php?page=cp-guard-agent' ) ) . '">Connection key</a>' );
 	return $links;
 } );
+
+/*
+ * On the Plugins screen, say why no updates are shown. While DISALLOW_FILE_MODS is true
+ * (the lock), WordPress hides every update notice, so the site looks up to date when it isn't.
+ */
+add_action( 'admin_notices', 'cpga_locked_updates_notice' );
+add_action( 'network_admin_notices', 'cpga_locked_updates_notice' );
+
+function cpga_locked_updates_notice() {
+	if ( ! defined( 'DISALLOW_FILE_MODS' ) || ! DISALLOW_FILE_MODS || ! current_user_can( 'activate_plugins' ) ) {
+		return;
+	}
+	$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+	if ( ! $screen || ! in_array( $screen->id, array( 'plugins', 'plugins-network' ), true ) ) {
+		return;
+	}
+	$locked  = 'locked' === cpga_core()->guard_mode();
+	$all     = function_exists( 'get_plugins' ) ? get_plugins() : array();
+	$t       = get_site_transient( 'update_plugins' );
+	$updates = array();
+	if ( is_object( $t ) && ! empty( $t->response ) ) {
+		foreach ( (array) $t->response as $file => $u ) {
+			$u = (array) $u;
+			if ( isset( $all[ $file ] ) && ! empty( $u['new_version'] ) && 0 !== strpos( $file, 'cp-guard-agent/' ) ) {
+				$updates[] = $all[ $file ]['Name'] . ' ' . $all[ $file ]['Version'] . ' → ' . $u['new_version'];
+			}
+		}
+	}
+	natcasesort( $updates );
+	$n = count( $updates );
+	?>
+	<div class="notice notice-info">
+		<p>
+			<strong><?php echo $locked ? 'This site is locked by ClassicPress Guard, so WordPress hides plugin updates here.' : 'DISALLOW_FILE_MODS is set in wp-config.php, so WordPress hides plugin updates here.'; ?></strong>
+			<?php
+			if ( $n ) {
+				echo esc_html( $n . ' plugin update' . ( 1 === $n ? ' is' : 's are' ) . ' available.' );
+			} elseif ( is_object( $t ) && ! empty( $t->last_checked ) ) {
+				echo esc_html( 'No plugin updates were found when WordPress last checked (' . human_time_diff( (int) $t->last_checked ) . ' ago).' );
+			}
+			?>
+		</p>
+		<?php if ( $n ) : ?>
+			<details style="margin:0 0 8px">
+				<summary style="cursor:pointer">Show the list</summary>
+				<ul style="list-style:disc;margin:6px 0 0 20px">
+					<?php foreach ( $updates as $line ) : ?>
+						<li><?php echo esc_html( $line ); ?></li>
+					<?php endforeach; ?>
+				</ul>
+			</details>
+		<?php endif; ?>
+		<?php if ( $locked ) : ?>
+			<p>Update them from ClassicPress Manager, which checks that each update fits ClassicPress and backs the plugin up first. Or unlock the site there for a few hours to update from this screen.</p>
+		<?php endif; ?>
+	</div>
+	<?php
+}
 
 function cpga_admin_page() {
 	if ( ! current_user_can( 'manage_options' ) ) {

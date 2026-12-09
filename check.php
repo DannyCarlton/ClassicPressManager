@@ -71,6 +71,8 @@ foreach ( cpm_sites() as $id => $site ) {
 	}
 }
 
+cpm_store()->set( 'last_check', array( 'time' => time(), 'sites' => count( cpm_sites() ), 'alerts' => count( $lines ) ) );
+
 if ( $lines ) {
 	echo implode( PHP_EOL, $lines ), PHP_EOL;
 	cpm_send_alerts( $lines );

@@ -2,7 +2,7 @@
 Contributors: dannycarlton
 Tags: classicpress, security, updates, multisite management
 Requires PHP: 7.4
-Stable tag: 1.1.0
+Stable tag: 1.2.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -16,6 +16,7 @@ Once the site is added to ClassicPress Manager, the manager can:
 
 * convert the site from WordPress to ClassicPress, with a database and core backup first;
 * lock the site: background updates off, dashboard file changes off, core files read-only, and a must-use plugin that refuses any core update package;
+* update plugins one at a time while the site stays locked, with a backup first and updates that need a newer WordPress held back;
 * unlock it for a few hours so you can update plugins and themes, after which it locks itself again;
 * show a log of every blocked core-update attempt, including which plugin or theme made it;
 * block plugins the host keeps installing (such as imunify-security): they never load, and are moved into quarantine whenever they reappear.
@@ -35,6 +36,10 @@ Core updates only ever happen from ClassicPress Manager.
 * A small block in wp-config.php between "BEGIN ClassicPress Guard" and "END ClassicPress Guard".
 
 == Changelog ==
+
+= 1.2.0 =
+* Plugin updates from ClassicPress Manager: lists available updates (holding back any that need a newer WordPress or PHP than the site has), backs up the plugin, updates it with WordPress's own updater while the site stays locked, and can put the backup back. Backups go in wp-content/cpga-data/plugin-backups (3 per plugin).
+* Reports each step of a ClassicPress install while it runs (download size, table-by-table backup, core swap), so ClassicPress Manager can show it live. Stored in wp-content/cpga-data/progress.php.
 
 = 1.1.0 =
 * Blocked plugins: never loaded, quarantined when they reappear.

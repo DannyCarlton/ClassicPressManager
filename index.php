@@ -30,8 +30,16 @@ function h( $s ) {
 	return htmlspecialchars( (string) $s, ENT_QUOTES, 'UTF-8' );
 }
 
+/**
+ * A message for the next page view. Long actions close the session while they
+ * run (so other tabs and the progress window keep working); this reopens it.
+ */
 function cpm_flash( $type, $text, array $log = array() ) {
+	if ( PHP_SESSION_ACTIVE !== session_status() ) {
+		@session_start();
+	}
 	$_SESSION['flash'][] = array( 'type' => $type, 'text' => $text, 'log' => $log );
+	session_write_close();
 }
 
 function cpm_redirect() {
@@ -248,13 +256,25 @@ if ( empty( $_SESSION['auth'] ) ) {
 	cpm_page_start( 'Log in' );
 	?>
 	<form method="post" class="card narrow">
-		<h2>ClassicPress Manager</h2>
+		<h2>Log in</h2>
 		<?php if ( $bad ) : ?><p class="bad">Wrong password.</p><?php endif; ?>
 		<label>Password <input type="password" name="password" autofocus required autocomplete="current-password"></label>
 		<button class="btn primary">Log in</button>
 	</form>
 	<?php
 	cpm_page_end();
+	exit;
+}
+
+/* ----------------------------------------------------------------------
+ * Progress of a running job (read by the update window every 1.5 seconds)
+ * -------------------------------------------------------------------- */
+
+if ( isset( $_GET['progress'] ) ) {
+	session_write_close();
+	header( 'Content-Type: application/json; charset=utf-8' );
+	$report = cpm_job_report( (string) $_GET['progress'] );
+	echo json_encode( $report ? $report : array( 'none' => true ) );
 	exit;
 }
 
@@ -287,6 +307,9 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 	}
 	@set_time_limit( 0 );
 	ignore_user_abort( true );
+	// Let go of the session so other tabs and the progress window aren't kept waiting.
+	session_write_close();
+	$ajax = ! empty( $_SERVER['HTTP_X_CPM_AJAX'] );
 
 	$action = isset( $_POST['action'] ) ? $_POST['action'] : '';
 	$id     = isset( $_POST['site'] ) ? (string) $_POST['site'] : '';
@@ -396,6 +419,30 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				cpm_flash( 'good', 'Settings saved and sent to ' . count( $sites ) . ' site(s).', $lines );
 				break;
 
+			case 'plugins':
+				$report = cpm_plugins_refresh( $id );
+				$counts = cpm_plugin_counts( $report );
+				cpm_flash( 'good', $label . ': ' . count( $report['plugins'] ) . ' plugins; ' . $counts['ready'] . ' update' . ( 1 === $counts['ready'] ? '' : 's' ) . ' ready' . ( $counts['held'] ? ', ' . $counts['held'] . ' held back' : '' ) . '.' );
+				break;
+
+			case 'plugin_update':
+				$log  = cpm_plugin_update( $id, isset( $_POST['plugin'] ) ? (string) $_POST['plugin'] : '' );
+				$job  = cpm_job( $id );
+				$last = $job ? end( $job['lines'] ) : null;
+				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'plugin updated.' ), $log );
+				break;
+
+			case 'trust_cert':
+				cpm_trust_cert( $id );
+				cpm_refresh( $id );
+				cpm_flash( 'good', $label . ': certificate trusted, and the site answered.' );
+				break;
+
+			case 'untrust_cert':
+				cpm_untrust_cert( $id );
+				cpm_flash( 'good', $label . ': stopped trusting its certificate. From the next check on, the site needs a certificate this computer can verify.' );
+				break;
+
 			case 'release':
 				$rel = cpm_release( true );
 				cpm_flash( 'good', 'Latest ClassicPress release: ' . $rel['version'] . '.' );
@@ -405,6 +452,11 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 		$log = $e instanceof CPM_Agent_Error ? $e->agent_log : array();
 		cpm_log( ( $label ? $label . ': ' : '' ) . 'ERROR ' . $e->getMessage() );
 		cpm_flash( 'bad', ( $label ? $label . ': ' : '' ) . $e->getMessage(), $log );
+	}
+	if ( $ajax ) {
+		header( 'Content-Type: application/json; charset=utf-8' );
+		echo json_encode( array( 'done' => true, 'job' => in_array( $action, array( 'install', 'plugin_update' ), true ) ? cpm_job_report( $id ) : null ) );
+		exit;
 	}
 	cpm_redirect();
 }
@@ -436,28 +488,30 @@ foreach ( $sites as $s ) {
 	$count['alerts'] += empty( $s['alerts'] ) ? 0 : count( $s['alerts'] );
 }
 
-cpm_page_start( 'Sites' );
+cpm_page_start( 'Sites', array( 'shell' => true, 'alerts' => $count['alerts'] ) );
 ?>
-<header class="top">
-	<h1>ClassicPress Manager</h1>
-	<div class="summary">
-		<?php echo count( $sites ); ?> sites ·
-		<span class="good"><?php echo $count['ClassicPress']; ?> ClassicPress</span> ·
-		<span class="<?php echo $count['WordPress'] ? 'bad' : ''; ?>"><?php echo $count['WordPress']; ?> WordPress</span> ·
-		<?php echo $count['locked']; ?> locked
-		<?php if ( $count['alerts'] ) : ?> · <span class="bad"><?php echo $count['alerts']; ?> alerts</span><?php endif; ?>
+<div class="crumbs"><a href="./">ClassicPress Manager</a> / Sites</div>
+<div class="page-head">
+	<h1><span class="title-icon"><?php echo cpm_icon( 'shield' ); ?></span>Sites</h1>
+	<div class="chips">
+		<span class="chip"><?php echo count( $sites ); ?> site<?php echo 1 === count( $sites ) ? '' : 's'; ?></span>
+		<span class="chip <?php echo $count['ClassicPress'] ? 'good' : ''; ?>"><?php echo $count['ClassicPress']; ?> ClassicPress</span>
+		<span class="chip <?php echo $count['WordPress'] ? 'bad' : ''; ?>"><?php echo $count['WordPress']; ?> WordPress</span>
+		<span class="chip"><?php echo $count['locked']; ?> locked</span>
+		<?php if ( $count['alerts'] ) : ?><span class="chip bad"><?php echo $count['alerts']; ?> alert<?php echo 1 === $count['alerts'] ? '' : 's'; ?></span><?php endif; ?>
 	</div>
-	<nav>
-		<form method="post"><input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>"><button class="btn" name="action" value="refresh_all">Check all sites</button></form>
-		<a class="btn" href="?download=agent">Download agent plugin</a>
-		<a class="btn ghost" href="?logout=1">Log out</a>
-	</nav>
-</header>
+</div>
 
-<?php foreach ( $flash as $f ) : ?>
-	<div class="flash <?php echo h( $f['type'] ); ?>">
-		<p><?php echo h( $f['text'] ); ?></p>
-		<?php if ( $f['log'] ) : ?><ul><?php foreach ( $f['log'] as $line ) : ?><li><?php echo h( $line ); ?></li><?php endforeach; ?></ul><?php endif; ?>
+<?php foreach ( $flash as $f ) :
+	$bad = 'bad' === $f['type'];
+	?>
+	<div class="flash notice <?php echo h( $f['type'] ); ?>" role="<?php echo $bad ? 'alert' : 'status'; ?>">
+		<span class="flash-ico" aria-hidden="true"><?php if ( $bad ) : ?><svg viewBox="0 0 16 16"><path d="M8 4.2v4.6" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="8" cy="11.6" r="1.15" fill="#fff"/></svg><?php else : ?><svg viewBox="0 0 16 16"><path d="M4.4 8.3l2.4 2.4 4.8-5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><?php endif; ?></span>
+		<div class="flash-body">
+			<p><?php echo h( $f['text'] ); ?></p>
+			<?php if ( $f['log'] ) : ?><ul><?php foreach ( $f['log'] as $line ) : ?><li><?php echo h( $line ); ?></li><?php endforeach; ?></ul><?php endif; ?>
+		</div>
+		<button type="button" class="flash-x" aria-label="Dismiss this notice" title="Dismiss"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
 	</div>
 <?php endforeach; ?>
 
@@ -472,7 +526,90 @@ cpm_page_start( 'Sites' );
 	<form method="post" class="inline"><input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>"><button class="btn small" name="action" value="release">Check GitHub now</button></form>
 </section>
 
-<details class="card" <?php echo $sites ? '' : 'open'; ?>>
+<?php
+$net        = cpm_network();
+$last_check = cpm_store()->get( 'last_check' );
+$check_age  = $last_check ? time() - (int) $last_check['time'] : null;
+$check_ok   = null !== $check_age && $check_age < 3600;
+$check_text = null === $check_age ? 'has never run' : 'last ran ' . ( $check_age < 120 ? 'just now' : ( $check_age < 7200 ? round( $check_age / 60 ) . ' minutes ago' : ( $check_age < 172800 ? round( $check_age / 3600 ) . ' hours ago' : round( $check_age / 86400 ) . ' days ago' ) ) );
+$https      = ! empty( $_SERVER['HTTPS'] ) && 'off' !== $_SERVER['HTTPS'];
+$windows    = 'WIN' === strtoupper( substr( PHP_OS, 0, 3 ) );
+$is_local   = 'local' === $net['type'];
+?>
+<?php
+// The panels below (where, add a site, protection) are printed after the sites table,
+// so the table comes first on the page.
+ob_start();
+?>
+<details class="card where" id="where" data-fold="panel-where" <?php echo ( ! $check_ok || ( ! $is_local && ! $https ) ) ? 'open' : ''; ?>>
+	<summary><b>Where this manager runs</b> <span class="muted small">· <?php echo $is_local ? 'private network (home or office)' : 'public server'; ?> ·</span>
+		<span class="small <?php echo $check_ok ? 'good' : 'bad'; ?>">scheduled check <?php echo h( $check_text ); ?></span></summary>
+	<p class="small muted">Detected: <?php echo h( $net['why'] ); ?>. If that's wrong, set 'network' to 'local' or 'public' in config.php.</p>
+	<?php if ( ! $check_ok ) : ?>
+		<p class="small bad">Nothing is watching your sites between visits to this page. Schedule check.php to run every 15 minutes (<?php echo $windows ? 'Windows Task Scheduler: program php.exe, argument check.php with its full path' : 'cron: */15 * * * * php ' . h( CPM_ROOT ) . '/check.php'; ?>). See the README.</p>
+	<?php endif; ?>
+	<div class="where-grid">
+	<?php if ( $is_local ) : ?>
+		<div>
+			<h4>Works the same as on a public server</h4>
+			<ul class="small">
+				<li>Managing live sites: every command goes out from here, so the sites never need to reach this computer.</li>
+				<li>Converting, locking, unlocking, blocked plugins, Auto-convert back, backups.</li>
+				<li>The lock on each site works on its own, even while this computer is off.</li>
+				<li>Safer: there is no login page on the internet guarding keys to all your sites.</li>
+			</ul>
+		</div>
+		<div>
+			<h4>Limited here</h4>
+			<ul class="small">
+				<li>Checks, alerts and Auto-convert back only happen while this computer is on and the scheduled check is running.</li>
+				<li>Sites can't contact this computer, so a problem is found at the next check (up to 15 minutes), not the moment it happens.</li>
+				<li>You can't open this page away from this network without a VPN or remote desktop.</li>
+				<li>Every command comes from your home address. If a host's firewall blocks it, the error shows on the site's row; ask the host to allow that address.</li>
+				<?php if ( cpm_config( 'alert_email' ) && $windows ) : ?>
+					<li>Alert email uses PHP's mail(), which on Windows only works if php.ini names an SMTP server.</li>
+				<?php elseif ( ! cpm_config( 'alert_email' ) ) : ?>
+					<li>No alert email is set (alert_email in config.php), so alerts only show on this page and in check.php's output.</li>
+				<?php endif; ?>
+			</ul>
+		</div>
+		<div>
+			<h4>Could be added (not built yet)</h4>
+			<ul class="small">
+				<li>Phone push or SMTP email alerts (ntfy, Pushover, any mail server): outgoing, so they work from here.</li>
+				<li>Self-repair in the agent: a site converts itself back without waiting for this computer, so protection doesn't depend on it being on.</li>
+			</ul>
+		</div>
+	<?php else : ?>
+		<div>
+			<h4>Advantages of a public server</h4>
+			<ul class="small">
+				<li>Always on, so checks and Auto-convert back run around the clock.</li>
+				<li>You can open this page from anywhere.</li>
+			</ul>
+		</div>
+		<div>
+			<h4>Risks to handle</h4>
+			<ul class="small">
+				<?php if ( ! $https ) : ?><li class="bad">This page isn't using HTTPS, so your password and site keys cross the internet unencrypted. Turn on HTTPS before adding sites.</li><?php endif; ?>
+				<li>This login page guards the keys to every site. Use a long password, and consider a second lock: the folder protected with .htpasswd, or access limited to your IP address.</li>
+				<li>Don't run it on the same hosting account as the sites it manages: anything that reaches that account (including the host's own tools) reaches the manager and its keys too.</li>
+				<li>Keep data_dir outside the web root if the host allows it.</li>
+			</ul>
+		</div>
+		<div>
+			<h4>Could be added (not built yet)</h4>
+			<ul class="small">
+				<li>Instant alerts: agents report to the manager the moment something happens, instead of waiting for the next check (only possible when sites can reach the manager).</li>
+				<li>Two-factor login.</li>
+				<li>Phone push or SMTP email alerts.</li>
+			</ul>
+		</div>
+	<?php endif; ?>
+	</div>
+</details>
+
+<details class="card" id="add" data-fold="panel-add" <?php echo $sites ? '' : 'open'; ?>>
 	<summary><b>Add a site</b></summary>
 	<ol>
 		<li><a href="?download=agent">Download the agent plugin</a> and install it on the site (Plugins &gt; Add New &gt; Upload Plugin), then activate it.</li>
@@ -487,7 +624,7 @@ cpm_page_start( 'Sites' );
 </details>
 
 <?php $settings = cpm_settings(); ?>
-<details class="card">
+<details class="card" id="protection" data-fold="panel-protection">
 	<summary><b>Protection settings</b> <span class="muted small">· blocked plugins: <?php echo h( $settings['blocked_plugins'] ? implode( ', ', $settings['blocked_plugins'] ) : 'none' ); ?> · auto-convert back: <?php echo $settings['auto_reconvert'] ? 'on' : 'off'; ?></span></summary>
 	<form method="post">
 		<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
@@ -501,7 +638,12 @@ cpm_page_start( 'Sites' );
 	</form>
 </details>
 
+<?php $cpm_panels = ob_get_clean(); ?>
+
 <?php if ( $sites ) : ?>
+<section class="card table-card" id="sites">
+<div class="panel-hdr"><h2>Sites</h2><span class="muted small">Type in the search box above (or press /) to filter.</span></div>
+<div class="table-wrap">
 <table class="sites">
 	<thead><tr><th>Site</th><th>Software</th><th>Database</th><th>Lock</th><th>Actions</th></tr></thead>
 	<tbody>
@@ -509,18 +651,30 @@ cpm_page_start( 'Sites' );
 		$st   = isset( $s['status'] ) ? $s['status'] : null;
 		$lock = $st ? $st['lock'] : null;
 		$is_wp = $st && 'WordPress' === $st['software'];
-		$older = $st && ! $is_wp && $release && version_compare( (string) $st['cp_version'], $release['version'], '<' );
+		// Ignore build details after '+' (2.7.4+migration.20261021 is 2.7.4), as version numbers should.
+		$older = $st && ! $is_wp && $release && version_compare( preg_replace( '/\+.*$/', '', (string) $st['cp_version'] ), $release['version'], '<' );
 		?>
 		<tr class="<?php echo $is_wp ? 'row-wp' : ''; ?>">
 			<td>
-				<b><?php echo h( $s['label'] ); ?></b><br>
-				<a href="<?php echo h( $s['url'] ); ?>" target="_blank" rel="noopener" class="muted"><?php echo h( preg_replace( '~^https?://~', '', $s['url'] ) ); ?></a>
-				<div class="muted small">Checked <?php echo h( cpm_when( isset( $s['checked'] ) ? $s['checked'] : 0 ) ); ?><?php echo $st ? ' · agent ' . h( $st['agent'] ) . ' · PHP ' . h( $st['php'] ) : ''; ?></div>
-				<?php if ( ! empty( $s['error'] ) ) : ?><div class="bad small"><?php echo h( $s['error'] ); ?></div><?php endif; ?>
+				<div class="site-cell">
+					<?php $icon = isset( $s['icon']['data'] ) ? (string) $s['icon']['data'] : ''; ?>
+					<?php if ( 0 === strpos( $icon, 'data:image/' ) ) : ?>
+						<img class="site-ico" src="<?php echo h( $icon ); ?>" alt="" width="24" height="24">
+					<?php else : ?>
+						<span class="site-ico letter" aria-hidden="true"><?php echo h( function_exists( 'mb_substr' ) ? mb_strtoupper( mb_substr( (string) $s['label'], 0, 1, 'UTF-8' ), 'UTF-8' ) : strtoupper( substr( (string) $s['label'], 0, 1 ) ) ); ?></span>
+					<?php endif; ?>
+					<div class="site-text">
+						<b><?php echo h( $s['label'] ); ?></b><br>
+						<a href="<?php echo h( $s['url'] ); ?>" target="_blank" rel="noopener" class="muted"><?php echo h( preg_replace( '~^https?://~', '', $s['url'] ) ); ?></a>
+						<div class="muted small">Checked <?php echo h( cpm_when( isset( $s['checked'] ) ? $s['checked'] : 0 ) ); ?><?php echo $st ? ' · agent ' . h( $st['agent'] ) . ' · PHP ' . h( $st['php'] ) : ''; ?></div>
+						<?php if ( ! empty( $s['error'] ) && empty( $s['cert_problem'] ) ) : ?><div class="bad small"><?php echo h( $s['error'] ); ?></div><?php endif; ?>
+					</div>
+				</div>
 			</td>
 			<td>
 				<?php if ( $st ) : ?>
-					<span class="badge <?php echo $is_wp ? 'wp' : 'cp'; ?>"><?php echo h( $st['software'] . ' ' . ( $is_wp ? $st['wp_version'] : $st['cp_version'] ) ); ?></span>
+					<?php $full_ver = (string) ( $is_wp ? $st['wp_version'] : $st['cp_version'] ); ?>
+					<span class="badge <?php echo $is_wp ? 'wp' : 'cp'; ?>" title="<?php echo h( $st['software'] . ' ' . $full_ver ); ?>"><?php echo h( $st['software'] . ' ' . preg_replace( '/\+.*$/', '', $full_ver ) ); ?></span>
 					<?php if ( $older ) : ?><div class="small">Update available: <?php echo h( $release['version'] ); ?></div><?php endif; ?>
 				<?php else : ?>?<?php endif; ?>
 			</td>
@@ -538,8 +692,20 @@ cpm_page_start( 'Sites' );
 			<td>
 				<?php if ( $lock ) :
 					$labels = array( 'locked' => 'Locked', 'unlocked' => 'Unlocked until ' . cpm_when( $lock['unlocked_until'] ), 'partial' => 'Partly locked', 'none' => 'Not locked' );
+					$tips   = array(
+						'locked'   => 'Locked: all three layers are in place.',
+						'unlocked' => 'Unlocked until ' . cpm_when( $lock['unlocked_until'] ) . '. Core updates stay blocked; the site locks itself again then.',
+						'partial'  => 'Partly locked. Click Lock to put every layer back.',
+						'none'     => 'Not locked. Click Lock to protect this site.',
+					);
 					?>
-					<span class="badge lock-<?php echo h( $lock['state'] ); ?>"><?php echo h( $labels[ $lock['state'] ] ); ?></span>
+					<span class="tip" tabindex="0" aria-describedby="lock-tip-<?php echo h( $id ); ?>">
+						<span class="badge lock-<?php echo h( $lock['state'] ); ?>"><?php echo h( $labels[ $lock['state'] ] ); ?></span>
+						<span class="tip-box" role="tooltip" id="lock-tip-<?php echo h( $id ); ?>">
+							<b><?php echo h( $tips[ $lock['state'] ] ); ?></b>
+							<ul><?php foreach ( cpm_lock_parts( $lock ) as $part ) : ?><li class="<?php echo $part[0] ? 'yes' : 'no'; ?>"><?php echo h( $part[1] ); ?></li><?php endforeach; ?></ul>
+						</span>
+					</span>
 					<?php if ( 'partial' === $lock['state'] ) : ?><div class="small muted"><?php echo h( cpm_lock_detail( $lock ) ); ?></div><?php endif; ?>
 				<?php endif; ?>
 			</td>
@@ -556,16 +722,24 @@ cpm_page_start( 'Sites' );
 					<form method="post">
 						<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 						<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
-						<select name="hours" aria-label="Unlock for how long">
-							<?php foreach ( array( 1, 4, 12, 24 ) as $hrs ) : ?>
-								<option value="<?php echo $hrs; ?>" <?php echo (int) cpm_config( 'unlock_hours' ) === $hrs ? 'selected' : ''; ?>><?php echo $hrs; ?> h</option>
-							<?php endforeach; ?>
-						</select>
+						<span class="tip tip-end">
+							<select name="hours" aria-label="Unlock for how long" aria-describedby="unlock-tip-<?php echo h( $id ); ?>">
+								<?php foreach ( array( 1, 4, 12, 24 ) as $hrs ) : ?>
+									<option value="<?php echo $hrs; ?>" <?php echo (int) cpm_config( 'unlock_hours' ) === $hrs ? 'selected' : ''; ?>><?php echo $hrs; ?> h</option>
+								<?php endforeach; ?>
+							</select>
+							<span class="tip-box" role="tooltip" id="unlock-tip-<?php echo h( $id ); ?>">
+								<b>How long to unlock the site</b>
+								Pick 1, 4, 12 or 24 hours, then click Unlock. For that time, plugins and themes can be installed and updated from the site's own dashboard. Core updates stay blocked the whole time. When the time is up, the site locks itself again, and the scheduled check re-locks it too if it hasn't.
+								<span class="tip-note">While a site is locked, its dashboard doesn't show plugin or theme updates at all, so it can look up to date when it isn't. Unlocking shows them again.</span>
+								<span class="tip-note">The preselected length is unlock_hours in config.php (now <?php echo (int) cpm_config( 'unlock_hours' ); ?> h).</span>
+							</span>
+						</span>
 						<button class="btn small" name="action" value="unlock" title="Allow plugin and theme updates from the site's dashboard. Core stays blocked.">Unlock</button>
 					</form>
 				<?php endif; ?>
 				<?php if ( $st && ( $is_wp || $older ) && $release ) : ?>
-					<form method="post" onsubmit="return confirm(<?php echo h( json_encode( ( $is_wp ? 'Convert ' : 'Update ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] . "?\n\nThe agent backs up the database and the current core first, swaps in ClassicPress, runs the database update and locks the site. Takes about a minute." ) ); ?>);">
+					<form method="post" class="js-install" data-title="<?php echo h( ( $is_wp ? 'Converting ' : 'Updating ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( ( $is_wp ? 'Convert ' : 'Update ' ) . $s['label'] . ' to ClassicPress ' . $release['version'] . "?\n\nThe agent backs up the database and the current core first, swaps in ClassicPress, runs the database update and locks the site. Takes a minute or two; a window shows each step as it happens." ) ); ?>);">
 						<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 						<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 						<button class="btn small danger" name="action" value="install"><?php echo $is_wp ? 'Convert to ClassicPress ' : 'Update to '; ?><?php echo h( $release['version'] ); ?></button>
@@ -597,6 +771,106 @@ cpm_page_start( 'Sites' );
 		?>
 		<tr class="details-row">
 			<td colspan="5">
+				<?php if ( ! empty( $s['cert_problem'] ) ) :
+					$cp      = $s['cert_problem'];
+					$changed = 'changed' === $cp['kind'];
+					?>
+					<div class="certbox">
+						<b><?php echo $changed ? 'This site&rsquo;s HTTPS certificate has changed since you trusted it.' : 'This site&rsquo;s HTTPS certificate can&rsquo;t be verified by this computer.'; ?></b>
+						<p><?php echo $changed
+							? 'If you replaced the certificate yourself (a renewed mkcert or self-signed certificate, or a new one from the host), trust the new one. If you didn&rsquo;t, don&rsquo;t: something may be intercepting the connection. Commands to this site are stopped until then.'
+							: 'That&rsquo;s normal for local test sites and self-signed or mkcert certificates. If this is your certificate, trust it: the manager will then accept this certificate&rsquo;s key for this site only, and warn you if it ever changes.'; ?></p>
+						<?php if ( ! empty( $cp['error'] ) ) : ?>
+							<p class="bad"><?php echo h( $cp['error'] ); ?></p>
+						<?php else : ?>
+							<dl>
+								<dt>Issued to</dt><dd><?php echo h( $cp['subject'] ); ?></dd>
+								<dt>Issued by</dt><dd><?php echo h( $cp['self_signed'] ? 'itself (self-signed)' : $cp['issuer'] ); ?></dd>
+								<?php if ( $cp['names'] ) :
+									$cp_host = substr( $cp['host'], 0, strrpos( $cp['host'], ':' ) );
+									$cn      = cpm_cert_names_for( $cp['names'], $cp_host );
+									?>
+									<dt>Covers</dt><dd>
+										<?php if ( $cn['match'] ) : ?>
+											<?php echo h( implode( ', ', $cn['match'] ) ); ?> (matches <?php echo h( $cp_host ); ?>)<?php echo $cn['other'] ? h( ' and ' . count( $cn['other'] ) . ' other name' . ( 1 === count( $cn['other'] ) ? '' : 's' ) ) : ''; ?>
+										<?php else : ?>
+											<span class="bad">None of its <?php echo count( $cp['names'] ); ?> name(s) is <?php echo h( $cp_host ); ?>.</span> <?php echo h( implode( ', ', array_slice( $cp['names'], 0, 6 ) ) . ( count( $cp['names'] ) > 6 ? ' and ' . ( count( $cp['names'] ) - 6 ) . ' more' : '' ) ); ?>
+										<?php endif; ?>
+									</dd>
+								<?php endif; ?>
+								<dt>Valid</dt><dd><?php echo h( date( 'M j, Y', $cp['valid_from'] ) . ' to ' . date( 'M j, Y', $cp['valid_to'] ) ); ?><?php echo $cp['valid_to'] < time() ? ' <span class="bad">(expired)</span>' : ''; ?></dd>
+								<dt>SHA-256 fingerprint</dt><dd class="mono"><?php echo h( $cp['fingerprint'] ); ?></dd>
+							</dl>
+							<p class="muted">To be sure this is your certificate, compare the fingerprint with the one your browser shows for <?php echo h( preg_replace( '/:443$/', '', $cp['host'] ) ); ?> (site information icon in the address bar &gt; certificate details).</p>
+						<?php endif; ?>
+						<form method="post" class="inline">
+							<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+							<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+							<?php if ( empty( $cp['error'] ) ) : ?>
+								<button class="btn small primary" name="action" value="trust_cert"><?php echo $changed ? 'Trust the new certificate' : 'Trust this certificate'; ?></button>
+							<?php endif; ?>
+							<button class="btn small" name="action" value="refresh">Check again</button>
+						</form>
+					</div>
+				<?php endif; ?>
+				<?php if ( $st ) :
+					$pl       = isset( $s['plugins'] ) ? $s['plugins'] : null;
+					$pl_ok    = version_compare( (string) $st['agent'], '1.2.0', '>=' );
+					$pl_rows  = $pl ? array_filter( $pl['plugins'], function ( $p ) { return ! empty( $p['update'] ); } ) : array();
+					$pl_count = $pl ? cpm_plugin_counts( $pl ) : null;
+					?>
+					<?php $pl_fold = $pl_ok && $pl_rows; ?>
+					<<?php echo $pl_fold ? 'details' : 'div'; ?> class="plugbox"<?php echo $pl_fold ? ' data-fold="plugins-' . h( $id ) . '"' : ''; ?>>
+						<<?php echo $pl_fold ? 'summary' : 'div'; ?> class="plughead"<?php echo $pl_fold ? ' title="Show or hide the list"' : ''; ?>>
+							<b>Plugins</b>
+							<span class="muted small"><?php
+							if ( ! $pl_ok ) {
+								echo h( 'Updating plugins from here needs agent 1.2.0 or later; this site has ' . $st['agent'] . '.' );
+							} elseif ( ! $pl ) {
+								echo 'Not checked yet.';
+							} else {
+								echo h( count( $pl['plugins'] ) . ' installed · ' . ( $pl_count['ready'] ? $pl_count['ready'] . ' update' . ( 1 === $pl_count['ready'] ? '' : 's' ) . ' ready' : 'nothing to update' ) . ( $pl_count['held'] ? ' · ' . $pl_count['held'] . ' held back' : '' ) . ' · checked ' . cpm_when( $pl['checked'] ) );
+							}
+							?></span>
+							<?php if ( $pl_ok ) : ?>
+								<form method="post" class="inline plugcheck">
+									<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+									<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+									<button class="btn small" name="action" value="plugins">Check plugin updates</button>
+								</form>
+							<?php endif; ?>
+						</<?php echo $pl_fold ? 'summary' : 'div'; ?>>
+						<?php if ( $pl_ok && $pl_rows ) : ?>
+							<table class="plugtable">
+								<?php foreach ( $pl_rows as $p ) :
+									$u = $p['update'];
+									?>
+									<tr>
+										<td><b><?php echo h( $p['name'] ); ?></b><?php echo $p['active'] ? '' : ' <span class="muted small">(inactive)</span>'; ?></td>
+										<td class="nowrap"><?php echo h( $p['version'] . ' → ' . $u['version'] ); ?></td>
+										<td class="small">
+											<?php if ( $u['ok'] ) : ?>
+												<span class="muted"><?php echo h( 'Needs WordPress ' . ( $u['requires'] ? $u['requires'] : '(not stated)' ) . ( $u['requires_php'] ? ' and PHP ' . $u['requires_php'] : '' ) . '; fits this site.' ); ?></span>
+											<?php else : ?>
+												<span class="bad">Held back:</span> <?php echo h( $u['why'] ); ?>
+											<?php endif; ?>
+										</td>
+										<td class="right">
+											<?php if ( $u['ok'] ) : ?>
+												<form method="post" class="js-job" data-action="plugin_update" data-title="<?php echo h( 'Updating ' . $p['name'] . ' on ' . $s['label'] . ' (' . $p['version'] . ' → ' . $u['version'] . ')' ); ?>">
+													<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+													<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+													<input type="hidden" name="plugin" value="<?php echo h( $p['file'] ); ?>">
+													<button class="btn small primary" name="action" value="plugin_update">Update</button>
+												</form>
+											<?php endif; ?>
+										</td>
+									</tr>
+								<?php endforeach; ?>
+							</table>
+						<?php endif; ?>
+					</<?php echo $pl_fold ? 'details' : 'div'; ?>>
+				<?php endif; ?>
 				<?php if ( ! empty( $notes['Alerts'] ) ) : ?>
 					<div class="alerts">
 						<?php foreach ( $notes['Alerts'] as $a ) : ?><div><?php echo h( $a ); ?></div><?php endforeach; ?>
@@ -612,6 +886,17 @@ cpm_page_start( 'Sites' );
 						<h4><?php echo h( $title ); ?></h4>
 						<ul class="small"><?php foreach ( $items as $i ) : ?><li><?php echo h( $i ); ?></li><?php endforeach; ?></ul>
 					<?php endforeach; ?>
+					<?php if ( ! empty( $s['pin_info'] ) ) :
+						$pi = $s['pin_info'];
+						?>
+						<h4>Trusted certificate</h4>
+						<p class="small pin">Accepted by its key, not by a certificate authority: issued to <?php echo h( $pi['subject'] ); ?> by <?php echo h( $pi['issuer'] ); ?>, valid until <?php echo h( date( 'M j, Y', $pi['valid_to'] ) ); ?><?php echo $pi['valid_to'] < time() ? ' <span class="bad">(expired; still accepted because the key matches)</span>' : ''; ?>. Trusted <?php echo h( cpm_when( $pi['trusted'] ) ); ?>.<br>SHA-256 <span class="mono"><?php echo h( $pi['fingerprint'] ); ?></span></p>
+						<form method="post" onsubmit="return confirm(<?php echo h( json_encode( 'Stop trusting this certificate for ' . $s['label'] . '? Until it has a certificate this computer can verify, checks will stop and the row will offer the certificate for review again.' ) ); ?>);">
+							<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+							<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+							<button class="btn small ghost" name="action" value="untrust_cert">Stop trusting this certificate</button>
+						</form>
+					<?php endif; ?>
 					<?php if ( $st ) : ?>
 						<h4>Backups on the site (wp-content/cpga-data/backups)</h4>
 						<p class="small"><?php echo $st['backups'] ? h( implode( ', ', $st['backups'] ) ) : 'None yet.'; ?></p>
@@ -629,9 +914,13 @@ cpm_page_start( 'Sites' );
 	<?php endforeach; ?>
 	</tbody>
 </table>
+</div>
+</section>
 <?php endif; ?>
 
-<details class="card">
+<?php echo $cpm_panels; ?>
+
+<details class="card" id="log" data-fold="panel-log">
 	<summary><b>Manager log</b></summary>
 	<pre class="log"><?php echo h( implode( "\n", cpm_log_tail( 60 ) ) ); ?></pre>
 </details>
@@ -642,9 +931,52 @@ cpm_page_end();
 
 /* ----------------------------------------------------------------------
  * Layout
+ *
+ * Original code. The arrangement (menu down the left, top bar with search,
+ * white panels with a header strip) follows a common admin-dashboard pattern;
+ * colors are ClassicPress's brand colors (Primary Aqua #057f99, Deep Violet
+ * #361946). The ClassicPress feather logo is not used: ClassicPress doesn't
+ * allow third parties to use it. Icons are drawn here as simple SVG strokes.
  * -------------------------------------------------------------------- */
 
-function cpm_page_start( $title ) {
+/** A small line icon. */
+function cpm_icon( $name ) {
+	$paths = array(
+		'mark'     => '<path d="M12 2.8 19.5 6v5.4c0 4.6-3.1 8.4-7.5 9.9-4.4-1.5-7.5-5.3-7.5-9.9V6z"/><path d="m8.6 12.2 2.4 2.4 4.6-4.8"/>',
+		'sites'    => '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
+		'add'      => '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M8 12h8"/>',
+		'shield'   => '<path d="M12 2.8 19.5 6v5.4c0 4.6-3.1 8.4-7.5 9.9-4.4-1.5-7.5-5.3-7.5-9.9V6z"/>',
+		'server'   => '<rect x="3.5" y="4" width="17" height="6.5" rx="1.8"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.8"/><path d="M7.5 7.25h.01M7.5 16.75h.01"/>',
+		'log'      => '<path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01"/>',
+		'download' => '<path d="M12 3.5v11M7.5 10.5l4.5 4.5 4.5-4.5M4.5 19.5h15"/>',
+		'help'     => '<circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.4a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.7M12 16.8h.01"/>',
+		'logout'   => '<path d="M14 4.5h3.5a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H14M10 8l-4 4 4 4M6 12h9.5"/>',
+		'refresh'  => '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.2h-4.2"/>',
+		'search'   => '<circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.5 15.5 4 4"/>',
+		'toggle'   => '<path d="M14.5 6.5 9 12l5.5 5.5"/>',
+	);
+	return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+		. ( isset( $paths[ $name ] ) ? $paths[ $name ] : '' ) . '</svg>';
+}
+
+/** The logo (a hand holding a quill), read from logo.svg so there is one copy of it. */
+function cpm_logo() {
+	static $svg = null;
+	if ( null === $svg ) {
+		$svg = preg_replace( '/<!--.*?-->\s*/s', '', (string) @file_get_contents( CPM_ROOT . '/logo.svg' ) );
+		$svg = str_replace( 'role="img" aria-label="ClassicPress Manager"', 'aria-hidden="true"', $svg );
+		if ( false === strpos( $svg, '<svg' ) ) {
+			$svg = cpm_icon( 'mark' );
+		}
+	}
+	return $svg;
+}
+
+/**
+ * Page top. $opts: shell (true for the main page: menu and top bar), alerts (count shown on Sites).
+ */
+function cpm_page_start( $title, array $opts = array() ) {
+	$GLOBALS['cpm_shell'] = ! empty( $opts['shell'] );
 	?><!DOCTYPE html>
 <html lang="en">
 <head>
@@ -652,69 +984,468 @@ function cpm_page_start( $title ) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title><?php echo h( $title ); ?> · ClassicPress Manager</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="preconnect" href="https://fonts.bunny.net">
+<link rel="stylesheet" href="https://fonts.bunny.net/css?family=poppins:400,500,600&amp;display=swap">
 <style>
-:root{--bg:#f4f5f7;--card:#fff;--ink:#1d2327;--muted:#646970;--line:#dcdcde;--cp:#057f99;--good:#00733a;--bad:#b32d2e;--warn:#9a6700;--btn:#f6f7f7}
-@media (prefers-color-scheme:dark){:root{--bg:#16181b;--card:#1f2227;--ink:#e6e6e6;--muted:#a0a5aa;--line:#33373d;--cp:#3fb5cf;--good:#4cc38a;--bad:#ff6b6b;--warn:#e3b341;--btn:#2a2e34}}
+:root{
+	/* ClassicPress brand colors */
+	--cp-aqua:#057f99;--cp-aqua-dark:#046a80;--cp-aqua-light:#6fd3e8;--cp-violet:#361946;--cp-violet-2:#4b2063;--cp-text:#040402;
+	--grad:linear-gradient(135deg,var(--cp-aqua) 0%,var(--cp-violet-2) 100%);
+	/* Frame (menu, top bar, page background) */
+	--chrome:#24102f;--chrome-ink:rgba(255,255,255,.74);--chrome-line:rgba(255,255,255,.09);
+	--canvas:var(--cp-violet);--canvas-ink:#f1ecf4;--canvas-muted:rgba(241,236,244,.62);
+	/* Panels */
+	--card:#fff;--card-hdr:#f3f1f5;--ink:var(--cp-text);--muted:#6b6475;--line:#e4e0e9;--line-strong:rgba(0,0,0,.2);
+	--good:#1e8e4e;--bad:#c0392b;--warn:#b7791f;
+	--radius:12px;--side:250px;--side-mini:68px;--top:64px;
+}
 *{box-sizing:border-box}
-body{margin:0;padding:20px;font:15px/1.45 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;background:var(--bg);color:var(--ink)}
-a{color:var(--cp)}
-h1{font-size:22px;margin:0}
-h2{font-size:18px;margin-top:0}
-h4{margin:12px 0 4px;font-size:14px}
-.top{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;margin-bottom:16px}
-.top nav{display:flex;gap:8px;margin-left:auto}
-.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin-bottom:14px}
-.card.narrow{max-width:460px;margin:60px auto}
-.card summary{cursor:pointer}
+html{scroll-behavior:smooth}
+body{margin:0;font:14px/1.5 Poppins,"Segoe UI",Roboto,Arial,sans-serif;color:var(--ink);background:var(--canvas)}
+[id]{scroll-margin-top:calc(var(--top) + 16px)}
+a{color:var(--cp-aqua)}
+h2{font-size:18px;margin-top:0;font-weight:600;color:var(--cp-violet)}
+h4{margin:12px 0 4px;font-size:13.5px;font-weight:600;color:var(--cp-violet-2)}
+svg{display:block}
+
+/* Menu */
+.side{position:fixed;inset:0 auto 0 0;width:var(--side);background:var(--chrome);display:flex;flex-direction:column;z-index:30;transition:width .18s,transform .18s;overflow:hidden}
+.brand{height:var(--top);flex:none;display:flex;align-items:center;gap:10px;padding:0 20px;color:#fff;text-decoration:none;font-size:16.5px;font-weight:600;white-space:nowrap;border-bottom:1px solid var(--chrome-line)}
+.brand .mark{width:32px;height:32px;flex:none}
+.brand .mark svg{width:32px;height:32px}
+.side nav{flex:1;overflow-y:auto;padding:14px 12px}
+.side .tools{padding:10px 12px 16px;border-top:1px solid var(--chrome-line)}
+.side .section{font-size:11px;font-weight:500;letter-spacing:.09em;text-transform:uppercase;color:rgba(255,255,255,.42);margin:6px 10px 8px;white-space:nowrap}
+.side .item{display:flex;align-items:center;gap:13px;padding:8px 10px;margin-bottom:2px;border-radius:8px;color:var(--chrome-ink);font-size:14px;font-weight:600;text-decoration:none;white-space:nowrap}
+.side .item svg{width:18px;height:18px;flex:none;color:rgba(255,255,255,.5)}
+.side .item:hover{background:rgba(255,255,255,.06);color:#fff}
+.side .item:hover svg{color:#fff}
+.side .item.active{background:rgba(5,127,153,.24);color:#fff;box-shadow:inset 3px 0 0 var(--cp-aqua-light)}
+.side .item.active svg{color:var(--cp-aqua-light)}
+.side .count{margin-left:auto;background:var(--bad);color:#fff;border-radius:99px;font-size:11px;font-weight:600;padding:0 7px;line-height:18px}
+
+/* Top bar */
+.wrap{margin-left:var(--side);min-height:100vh;display:flex;flex-direction:column;transition:margin .18s}
+.topbar{position:sticky;top:0;z-index:20;height:var(--top);flex:none;background:var(--chrome);display:flex;align-items:center;gap:16px;padding:0 24px;border-bottom:3px solid transparent;border-image:var(--grad) 1}
+.icon-btn{width:34px;height:34px;flex:none;display:inline-grid;place-items:center;padding:0;border:1px solid rgba(255,255,255,.2);border-radius:8px;background:transparent;color:rgba(255,255,255,.75);cursor:pointer}
+.icon-btn:hover{color:#fff;border-color:rgba(255,255,255,.4)}
+.icon-btn svg{width:16px;height:16px;transition:transform .18s}
+.search{position:relative;flex:1;max-width:440px;margin:0 auto}
+.search svg{position:absolute;left:12px;top:50%;width:15px;height:15px;transform:translateY(-50%);color:rgba(255,255,255,.5);pointer-events:none}
+.search input{display:block;width:100%;margin:0;padding:8px 36px;color:#fff;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.16);border-radius:9px}
+.search input::placeholder{color:rgba(255,255,255,.5)}
+.search input:focus{outline:none;border-color:var(--cp-aqua-light);background:rgba(255,255,255,.1)}
+.search kbd{position:absolute;right:9px;top:50%;transform:translateY(-50%);font:11px/1.6 inherit;padding:0 6px;border:1px solid rgba(255,255,255,.28);border-radius:4px;color:rgba(255,255,255,.6)}
+.topbar .right{display:flex;align-items:center;gap:8px}
+.btn.on-dark{background:transparent;color:#fff;border-color:rgba(255,255,255,.28)}
+.btn.on-dark:hover{border-color:var(--cp-aqua-light);color:var(--cp-aqua-light)}
+main{width:100%;max-width:1400px;padding:22px 28px 40px}
+
+/* Narrow menu (desktop) and slide-in menu (small screens) */
+body.side-mini .side{width:var(--side-mini)}
+body.side-mini .wrap{margin-left:var(--side-mini)}
+body.side-mini .side .label,body.side-mini .side .section,body.side-mini .side .count,body.side-mini .brand .name{display:none}
+body.side-mini .side .item{justify-content:center;padding:9px 0}
+body.side-mini .brand{padding:0;justify-content:center}
+body.side-mini #side-toggle svg{transform:rotate(180deg)}
+@media (max-width:900px){
+	.side{transform:translateX(-100%);width:var(--side)}
+	body.side-open .side{transform:none;box-shadow:0 0 40px rgba(0,0,0,.5)}
+	.wrap,body.side-mini .wrap{margin-left:0}
+	body.side-mini .side .label,body.side-mini .side .section,body.side-mini .brand .name{display:initial}
+	.topbar{padding:0 14px}
+	main{padding:18px 14px 30px}
+}
+
+/* Page heading */
+.crumbs{font-size:13px;color:var(--canvas-muted);margin-bottom:8px}
+.crumbs a{color:var(--cp-aqua-light);text-decoration:none}
+.page-head{display:flex;flex-wrap:wrap;align-items:center;gap:12px 22px;margin-bottom:18px}
+.page-head h1{display:flex;align-items:center;gap:13px;margin:0;color:#fff;font-size:28px;font-weight:500;line-height:1.2}
+.title-icon{width:42px;height:42px;border-radius:50%;background:var(--grad);display:grid;place-items:center;color:#fff;box-shadow:0 0 0 3px rgba(255,255,255,.08)}
+.title-icon svg{width:22px;height:22px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:12px;font-weight:500;padding:3px 11px;border-radius:99px;color:var(--canvas-ink);background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14)}
+.chip.good{color:#dcf7e7;background:rgba(30,142,78,.35);border-color:rgba(30,142,78,.7)}
+.chip.bad{color:#ffe3df;background:rgba(192,57,43,.4);border-color:rgba(192,57,43,.75)}
+
+/* Panels */
+.card{background:var(--card);color:var(--ink);border:1px solid var(--line-strong);border-radius:var(--radius);box-shadow:0 2px 14px rgba(0,0,0,.12);padding:14px 16px;margin-bottom:18px}
+.panel-hdr,details.card>summary{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-height:46px;margin:-14px -16px 14px;padding:10px 16px;background:var(--card-hdr);border-bottom:1px solid var(--line);border-radius:var(--radius) var(--radius) 0 0}
+.panel-hdr h2{margin:0;font-size:14px}
+details.card>summary{cursor:pointer;list-style:none}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary b{font-size:14px;font-weight:600;color:var(--cp-violet)}
+details.card>summary::after{content:"";flex:none;margin-left:auto;width:28px;height:28px;border:1px solid var(--line-strong);border-radius:7px;background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8h8' stroke='%236b6475' stroke-width='1.7' stroke-linecap='round'/%3E%3C/svg%3E") center/14px no-repeat}
+details.card:not([open]){padding-bottom:0}
+details.card:not([open])>summary{margin-bottom:0;border-bottom:0;border-radius:var(--radius)}
+details.card:not([open])>summary::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8h8M8 4v8' stroke='%236b6475' stroke-width='1.7' stroke-linecap='round'/%3E%3C/svg%3E")}
+details.card>summary:hover::after{border-color:var(--cp-aqua)}
+.release{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.release b{color:var(--cp-violet)}
+
+/* Sites table */
+.table-card{padding:0}
+.table-card .panel-hdr{margin:0}
+@media (max-width:900px){.table-wrap{overflow-x:auto}}
+table.sites{width:100%;border-collapse:collapse}
+.sites th{text-align:left;font-size:12.5px;font-weight:600;color:rgba(4,4,2,.62);padding:10px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
+.sites td{padding:12px 14px;vertical-align:top}
+.site-cell{display:flex;align-items:flex-start;gap:10px}
+.site-text{min-width:0}
+.site-ico{flex:none;width:24px;height:24px;margin-top:1px;border-radius:5px;object-fit:contain}
+.site-ico.letter{display:inline-flex;align-items:center;justify-content:center;background:var(--cp-violet);color:#fff;font-size:13px;font-weight:600;line-height:1}
+.sites tr.details-row td{padding-top:0;border-bottom:1px solid var(--line)}
+.sites tbody tr:last-child td{border-bottom:0}
+.sites tr.row-wp td:first-child{box-shadow:inset 4px 0 0 var(--bad)}
+.badge{display:inline-block;padding:2px 11px;border-radius:99px;font-size:12px;font-weight:600;line-height:20px;color:#fff;background:var(--muted)}
+.badge.cp{background:var(--cp-aqua)}
+.badge.lock-locked{background:var(--good)}
+.badge.wp,.badge.lock-none{background:var(--bad)}
+.badge.lock-partial,.badge.lock-unlocked{background:var(--warn)}
+.actions form{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.actions select{font-size:12px;padding:3px 6px}
+.badge{white-space:nowrap}
+.details-row details>summary{cursor:pointer;color:var(--cp-aqua);font-size:12.5px;font-weight:500;width:max-content}
+.alerts{border-left:4px solid var(--bad);padding:4px 10px;margin-bottom:6px;font-size:13px}
+
+/* Plugins box in a site's row */
+.plugbox{border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:0 0 10px;background:#faf9fb;font-size:13px}
+.plughead{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-height:28px}
+.plughead b{color:var(--cp-violet)}
+.plughead .plugcheck{margin-left:auto}
+summary.plughead,.details-row details>summary.plughead{cursor:pointer;list-style:none;width:auto;color:inherit;font-size:13px;font-weight:400}
+summary.plughead::-webkit-details-marker{display:none}
+summary.plughead::before{content:"";flex:none;width:16px;height:16px;margin-right:-4px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 4l4 4-4 4' fill='none' stroke='%23057f99' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/14px no-repeat;transition:transform .15s}
+details.plugbox[open]>summary.plughead::before{transform:rotate(90deg)}
+summary.plughead:hover b{color:var(--cp-aqua)}
+summary.plughead:focus-visible{outline:2px solid var(--cp-aqua);outline-offset:2px;border-radius:6px}
+.sites .details-row .plugtable{width:100%;border-collapse:collapse;margin-top:6px}
+.sites .details-row .plugtable td{padding:6px 8px;border-top:1px solid var(--line);border-bottom:0;vertical-align:middle}
+.plugtable td.right{text-align:right}
+.plugtable form{margin:0}
+.nowrap{white-space:nowrap}
+
+/* Tooltip (Lock badge) */
+.tip{position:relative;display:inline-block;outline:none;cursor:help}
+.tip:focus-visible .badge{box-shadow:0 0 0 3px rgba(5,127,153,.35)}
+.tip-box{display:none;position:absolute;z-index:25;top:calc(100% + 9px);left:50%;transform:translateX(-50%);width:340px;padding:11px 13px;background:var(--chrome);color:#f1ecf4;border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.35);font-size:12.5px;font-weight:400;line-height:1.45;text-align:left;white-space:normal}
+.tip-box::before{content:"";position:absolute;top:-6px;left:50%;margin-left:-6px;border:6px solid transparent;border-top:0;border-bottom-color:var(--chrome)}
+.tip:hover .tip-box,.tip:focus .tip-box,.tip:focus-within .tip-box{display:block}
+.tip.tip-end .tip-box{left:auto;right:-10px;transform:none}
+.tip.tip-end .tip-box::before{left:auto;right:22px;margin-left:0}
+.tip-note{display:block;margin-top:6px;color:rgba(241,236,244,.65)}
+.tip-box b{display:block;margin-bottom:6px;color:#fff;font-weight:600}
+.tip-box ul{margin:0;padding:0;list-style:none}
+.tip-box li{position:relative;padding-left:22px;margin:5px 0}
+.tip-box li::before{content:"\2713";position:absolute;left:2px;top:0;font-weight:700;color:#5fd39a}
+.tip-box li.no::before{content:"\2717";color:#ff8a7a}
+
+/* Update window */
+dialog.job{width:min(660px,94vw);padding:0;border:1px solid var(--line-strong);border-radius:var(--radius);box-shadow:0 24px 70px rgba(0,0,0,.5);color:var(--ink);background:var(--card);font-size:14px}
+dialog.job::backdrop{background:rgba(20,8,28,.62)}
+dialog.job .panel-hdr{margin:0}
+.job-body{padding:14px 18px 6px;max-height:62vh;overflow:auto}
+.job-steps,.job-steps .sub{list-style:none;margin:0;padding:0}
+.job-steps li{position:relative;padding:4px 0 4px 26px}
+.job-steps .sub{margin:4px 0 4px 2px;padding-left:6px;border-left:2px solid var(--line)}
+.job-steps .sub li{font-size:13px;color:#3d3647}
+.job-steps li::before{content:"";position:absolute;left:3px;top:8px;width:14px;height:14px;border-radius:50%;box-sizing:border-box}
+.job-steps li.done::before,.job-steps li.ok::before{background:var(--good) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M3.5 7.2 6 9.6l4.6-5' stroke='%23fff' stroke-width='1.8' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/14px no-repeat}
+.job-steps li.fail::before{background:var(--bad) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M4.5 4.5l5 5M9.5 4.5l-5 5' stroke='%23fff' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E") center/14px no-repeat}
+.job-steps li.now::before{border:2px solid var(--cp-aqua);border-right-color:transparent;animation:cpm-spin .8s linear infinite}
+.job-steps li.info::before{background:var(--warn)}
+.job-steps li.now{font-weight:600}
+.job-steps .detail{font-weight:400;color:var(--muted);font-size:12.5px}
+#job-log pre.log{margin-top:6px}
+#job-log summary{cursor:pointer;color:var(--cp-aqua);font-size:12.5px;margin:8px 0}
+.job-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 18px;border-top:1px solid var(--line);background:var(--card-hdr);border-radius:0 0 var(--radius) var(--radius)}
+@keyframes cpm-spin{to{transform:rotate(360deg)}}
+
+.certbox{border-left:4px solid var(--warn);background:#fdf8ef;border-radius:0 8px 8px 0;padding:8px 12px;margin-bottom:8px;font-size:13px}
+.certbox p{margin:4px 0}
+.certbox dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:6px 0}
+.certbox dt{color:var(--muted)}
+.certbox dd{margin:0}
+.certbox .mono,.pin .mono{word-break:break-all}
+
+/* Controls */
 label{display:block;margin:10px 0}
-input,select,textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 9px}
+input,select,textarea{font:inherit;color:var(--ink);background:#fff;border:1px solid #cfc8d7;border-radius:7px;padding:7px 10px}
+input:focus,select:focus,textarea:focus{outline:2px solid rgba(5,127,153,.3);border-color:var(--cp-aqua)}
 label input{display:block;width:100%;margin-top:4px}
 textarea{width:100%}
-.mono{font-family:Consolas,Menlo,monospace;font-size:13px}
-.btn{display:inline-block;font:inherit;font-size:14px;padding:7px 12px;border-radius:6px;border:1px solid var(--line);background:var(--btn);color:var(--ink);cursor:pointer;text-decoration:none;white-space:nowrap}
-.btn:hover{border-color:var(--cp)}
-.btn.primary{background:var(--cp);border-color:var(--cp);color:#fff}
+.mono{font-family:Consolas,Menlo,monospace;font-size:12.5px}
+.btn{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:13px;font-weight:500;line-height:1.35;padding:6px 12px;border-radius:7px;border:1px solid var(--line-strong);background:#fff;color:var(--ink);cursor:pointer;text-decoration:none;white-space:nowrap}
+.btn svg{width:15px;height:15px}
+.btn:hover{border-color:var(--cp-aqua);color:var(--cp-aqua)}
+.btn.primary{background:var(--cp-aqua);border-color:var(--cp-aqua);color:#fff}
+.btn.primary:hover{background:var(--cp-aqua-dark);color:#fff}
 .btn.danger{background:var(--bad);border-color:var(--bad);color:#fff}
+.btn.danger:hover{filter:brightness(.92);color:#fff}
 .btn.ghost{background:transparent}
-.btn.small{font-size:13px;padding:4px 9px}
+.btn.small{font-size:12px;padding:4px 9px}
+.btn:disabled,.btn:disabled:hover{opacity:.45;cursor:not-allowed;filter:none}
 form.inline{display:inline}
 .muted{color:var(--muted)}
-.small{font-size:13px}
+.small{font-size:12.5px}
 .good{color:var(--good)}
 .bad{color:var(--bad)}
-.flash{border-radius:8px;padding:10px 14px;margin-bottom:12px;border:1px solid var(--line);background:var(--card)}
-.flash.good{border-left:4px solid var(--good)}
-.flash.bad{border-left:4px solid var(--bad)}
+/* Notices: tinted, with an icon and a dismiss button, so they don't look like the page's own panels */
+.flash{background:#e8f4f7;color:var(--ink);border:1px solid #b5dbe4;border-radius:10px;padding:11px 16px;margin-bottom:14px}
+.flash.good{background:#e9f6ee;border-color:#b6dfc5}
+.flash.bad{background:#fcecea;border-color:#efbdb6}
+.flash.notice{display:flex;align-items:flex-start;gap:12px;padding:12px 10px 12px 14px;animation:flash-in .25s ease-out;transition:opacity .2s,transform .2s}
+.flash.notice.gone{opacity:0;transform:translateY(-6px)}
+@keyframes flash-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+.flash-ico{flex:none;display:inline-flex;width:22px;height:22px;border-radius:50%;background:var(--cp-aqua)}
+.flash.good .flash-ico{background:var(--good)}
+.flash.bad .flash-ico{background:var(--bad)}
+.flash-ico svg{width:22px;height:22px}
+.flash-body{flex:1;min-width:0;padding-top:1px}
+.flash-x{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin:-3px 0 -3px 4px;padding:0;border:0;border-radius:7px;background:transparent;color:rgba(4,4,2,.55);cursor:pointer}
+.flash-x svg{width:16px;height:16px}
+.flash-x:hover{background:rgba(0,0,0,.07);color:var(--ink)}
+.flash-x:focus-visible{outline:2px solid var(--cp-aqua);outline-offset:1px}
+@media (prefers-reduced-motion:reduce){.flash.notice{animation:none;transition:none}}
 .flash p{margin:0}
 .flash ul{margin:6px 0 0;padding-left:20px;font-size:13px}
-table.sites{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
-.sites th{text-align:left;font-size:13px;color:var(--muted);font-weight:600;padding:8px 10px;border-bottom:1px solid var(--line)}
-.sites td{padding:10px;vertical-align:top}
-.sites tr.details-row td{padding-top:0;border-bottom:1px solid var(--line)}
-.sites tr.row-wp td:first-child{box-shadow:inset 4px 0 0 var(--bad)}
-.badge{display:inline-block;padding:2px 8px;border-radius:99px;font-size:13px;font-weight:600;border:1px solid currentColor}
-.badge.cp,.badge.lock-locked{color:var(--good)}
-.badge.wp,.badge.lock-none{color:var(--bad)}
-.badge.lock-partial,.badge.lock-unlocked{color:var(--warn)}
-.actions form{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
-.alerts{border-left:4px solid var(--bad);padding:4px 10px;margin-bottom:6px;font-size:13px}
-pre.log{max-height:300px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;font-size:12px;white-space:pre-wrap}
-.release{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.foot{text-align:center;margin-top:20px}
-.card.setup{max-width:640px;margin:30px auto}
-fieldset{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:0 0 14px}
-legend{font-weight:600;padding:0 6px}
+p.flash{margin:0 0 12px}
+pre.log{max-height:300px;overflow:auto;background:#f7f5f9;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px;white-space:pre-wrap}
+.where-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0 18px}
+.where-grid ul{padding-left:18px;margin:4px 0}
+.where-grid li{margin-bottom:4px}
+.foot{text-align:center;margin-top:24px;color:var(--canvas-muted)}
+.foot a{color:var(--cp-aqua-light)}
+
+/* Setup and log-in pages */
+body.plain{min-height:100vh;padding:36px 16px;background:linear-gradient(140deg,var(--cp-aqua) 0%,var(--cp-violet) 55%,var(--chrome) 100%) fixed}
+.plain-brand{display:flex;justify-content:center;align-items:center;gap:10px;margin:8px 0 22px;color:#fff;font-size:21px;font-weight:600}
+.plain-brand svg{width:44px;height:44px}
+.card.narrow{max-width:420px;margin:0 auto}
+.card.setup{max-width:660px;margin:0 auto}
+fieldset{border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:0 0 14px}
+legend{font-weight:600;color:var(--cp-violet);padding:0 6px}
 label.choice{display:block;margin:8px 0}
 label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
 .grid label input,fieldset label > input.mono,fieldset select{display:block;width:100%;margin-top:4px}
-p.flash{margin:0 0 12px}
 </style>
 </head>
-<body>
+<?php if ( $GLOBALS['cpm_shell'] ) : ?>
+<body class="shell">
+<script>try{if(localStorage.getItem('cpm-side-mini')==='1'){document.body.classList.add('side-mini');}}catch(e){}</script>
+<aside class="side" aria-label="Menu">
+	<a class="brand" href="./"><span class="mark"><?php echo cpm_logo(); ?></span><span class="name">ClassicPress Manager</span></a>
+	<nav>
+		<div class="section">Manager</div>
+		<a class="item active" href="#sites" title="Sites"><?php echo cpm_icon( 'sites' ); ?><span class="label">Sites</span><?php if ( ! empty( $opts['alerts'] ) ) : ?><span class="count" title="Alerts"><?php echo (int) $opts['alerts']; ?></span><?php endif; ?></a>
+		<a class="item" href="#where" title="Where this manager runs"><?php echo cpm_icon( 'server' ); ?><span class="label">Where this runs</span></a>
+		<a class="item" href="#add" title="Add a site"><?php echo cpm_icon( 'add' ); ?><span class="label">Add a site</span></a>
+		<a class="item" href="#protection" title="Protection settings"><?php echo cpm_icon( 'shield' ); ?><span class="label">Protection settings</span></a>
+		<a class="item" href="#log" title="Manager log"><?php echo cpm_icon( 'log' ); ?><span class="label">Manager log</span></a>
+	</nav>
+	<div class="tools">
+		<div class="section">Tools</div>
+		<a class="item" href="?download=agent" title="Download agent plugin"><?php echo cpm_icon( 'download' ); ?><span class="label">Agent plugin</span></a>
+		<a class="item" href="https://github.com/DannyCarlton/ClassicPressManager#readme" target="_blank" rel="noopener" title="README on GitHub"><?php echo cpm_icon( 'help' ); ?><span class="label">Help (README)</span></a>
+		<a class="item" href="?logout=1" title="Log out"><?php echo cpm_icon( 'logout' ); ?><span class="label">Log out</span></a>
+	</div>
+</aside>
+<div class="wrap">
+	<header class="topbar">
+		<button type="button" class="icon-btn" id="side-toggle" aria-label="Show or hide the menu" title="Show or hide the menu"><?php echo cpm_icon( 'toggle' ); ?></button>
+		<label class="search"><?php echo cpm_icon( 'search' ); ?><input id="site-search" type="search" placeholder="Search sites" autocomplete="off" aria-label="Search sites"><kbd>/</kbd></label>
+		<div class="right">
+			<form method="post" class="inline"><input type="hidden" name="csrf" value="<?php echo h( cpm_csrf() ); ?>"><button class="btn on-dark" name="action" value="refresh_all"><?php echo cpm_icon( 'refresh' ); ?>Check all sites</button></form>
+		</div>
+	</header>
+	<main>
+<?php else : ?>
+<body class="plain">
+<div class="plain-brand"><?php echo cpm_logo(); ?>ClassicPress Manager</div>
+<?php endif; ?>
 <?php
 }
 
 function cpm_page_end() {
-	echo "\n</body>\n</html>\n";
+	if ( empty( $GLOBALS['cpm_shell'] ) ) {
+		echo "\n</body>\n</html>\n";
+		return;
+	}
+	?>
+	</main>
+</div>
+<dialog id="job-dialog" class="job" aria-labelledby="job-title">
+	<div class="panel-hdr"><h2 id="job-title">Working</h2></div>
+	<div class="job-body">
+		<ol id="job-steps" class="job-steps"></ol>
+		<div id="job-log"></div>
+	</div>
+	<div class="job-foot"><span id="job-state" class="small muted"></span><button type="button" class="btn primary" id="job-close" disabled>Close</button></div>
+</dialog>
+<script>
+(function () {
+	var body = document.body;
+	var toggle = document.getElementById('side-toggle');
+	var small = function () { return window.matchMedia('(max-width: 900px)').matches; };
+	toggle.addEventListener('click', function () {
+		if (small()) { body.classList.toggle('side-open'); return; }
+		var mini = body.classList.toggle('side-mini');
+		try { localStorage.setItem('cpm-side-mini', mini ? '1' : '0'); } catch (e) {}
+	});
+	// Panels and plugin lists remember being opened or closed. Until you choose,
+	// the page decides (a panel with a warning starts open; plugin lists start closed).
+	document.querySelectorAll('details[data-fold]').forEach(function (d) {
+		var key = 'cpm-fold-' + d.getAttribute('data-fold');
+		try {
+			var v = localStorage.getItem(key);
+			if (v === 'open' || v === 'closed') { d.open = v === 'open'; }
+		} catch (e) {}
+		d.addEventListener('toggle', function () {
+			try { localStorage.setItem(key, d.open ? 'open' : 'closed'); } catch (e) {}
+		});
+	});
+	// Menu links open their panel and scroll to it without putting #name in the address.
+	// (A #name left in the address went along with every form sent from the page, so
+	// each reload jumped back to that panel.)
+	var clearHash = function () {
+		if (location.hash) { history.replaceState(null, '', location.pathname + location.search); }
+	};
+	var showPanel = function (target) {
+		if (target.tagName === 'DETAILS') { target.open = true; }
+		target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+	};
+	document.querySelectorAll('.side a[href^="#"]').forEach(function (a) {
+		a.addEventListener('click', function (e) {
+			var target = document.querySelector(a.getAttribute('href'));
+			body.classList.remove('side-open');
+			if (!target) { return; }
+			e.preventDefault();
+			showPanel(target);
+			clearHash();
+		});
+	});
+	// Opened with #name in the address (a bookmark): show that panel once, then drop the #name.
+	if (location.hash) {
+		var start = null;
+		try { start = document.querySelector(location.hash); } catch (e) {}
+		if (start && start.tagName === 'DETAILS') { start.open = true; }
+		clearHash();
+	}
+	// Dismiss a notice.
+	document.addEventListener('click', function (e) {
+		var x = e.target.closest ? e.target.closest('.flash-x') : null;
+		if (!x) { return; }
+		var n = x.closest('.flash');
+		n.classList.add('gone');
+		setTimeout(function () { n.remove(); }, 200);
+	});
+	// Search filters the sites table; "/" jumps to it, Esc clears it.
+	var q = document.getElementById('site-search');
+	q.addEventListener('input', function () {
+		var v = q.value.toLowerCase().trim();
+		document.querySelectorAll('table.sites tbody tr:not(.details-row)').forEach(function (row) {
+			var hit = !v || row.textContent.toLowerCase().indexOf(v) > -1;
+			row.style.display = hit ? '' : 'none';
+			var next = row.nextElementSibling;
+			if (next && next.classList.contains('details-row')) { next.style.display = hit ? '' : 'none'; }
+		});
+	});
+	document.addEventListener('keydown', function (e) {
+		var tag = document.activeElement ? document.activeElement.tagName : '';
+		if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) { e.preventDefault(); q.focus(); }
+		if (e.key === 'Escape' && document.activeElement === q) { q.value = ''; q.dispatchEvent(new Event('input')); q.blur(); }
+	});
+
+	// Convert / Update: run without leaving the page and show each step as it happens,
+	// both the manager's and (agent 1.2.0+) the site's own.
+	var dlg = document.getElementById('job-dialog');
+	var esc = function (s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; };
+	var fmt = function (sec) { var m = Math.floor(sec / 60), s = sec % 60; return m + ':' + (s < 10 ? '0' : '') + s; };
+	var renderJob = function (j) {
+		var html = '';
+		(j.lines || []).forEach(function (l, i) {
+			var last = i === j.lines.length - 1;
+			var cls = last ? (j.done ? (j.ok ? 'ok' : 'fail') : 'now') : 'done';
+			html += '<li class="' + cls + '">' + esc(l.text);
+			if (l.site) {
+				var sp = j.site_progress, sub = '';
+				if (sp && sp.lines) {
+					sp.lines.forEach(function (s, k) {
+						var sl = k === sp.lines.length - 1;
+						var c = sl ? (sp.done ? (sp.ok ? 'done' : 'fail') : 'now') : 'done';
+						sub += '<li class="' + c + '">' + esc(s.text) + (sl && !sp.done && sp.detail ? '<div class="detail">' + esc(sp.detail) + '</div>' : '') + '</li>';
+					});
+				} else if (j.site_note) {
+					sub = '<li class="info">' + esc(j.site_note) + '</li>';
+				}
+				if (sub) { html += '<ol class="sub">' + sub + '</ol>'; }
+			}
+			html += '</li>';
+		});
+		document.getElementById('job-steps').innerHTML = html;
+		if (j.done && j.log && j.log.length) {
+			document.getElementById('job-log').innerHTML = '<details><summary>Full log</summary><pre class="log">' + esc(j.log.join('\n')) + '</pre></details>';
+		}
+		// Keep the newest step in view.
+		var box = document.querySelector('#job-dialog .job-body');
+		box.scrollTop = box.scrollHeight;
+	};
+	document.querySelectorAll('form.js-install, form.js-job').forEach(function (form) {
+		form.addEventListener('submit', function (e) {
+			if (e.defaultPrevented || !window.fetch || !dlg || !dlg.showModal) { return; }
+			e.preventDefault();
+			var site = form.querySelector('[name=site]').value;
+			var state = document.getElementById('job-state');
+			var close = document.getElementById('job-close');
+			var started = Date.now(), finished = false, timer = null;
+			var elapsed = function () { return fmt(Math.round((Date.now() - started) / 1000)); };
+			document.getElementById('job-title').textContent = form.getAttribute('data-title');
+			document.getElementById('job-steps').innerHTML = '<li class="now">Starting.</li>';
+			document.getElementById('job-log').innerHTML = '';
+			state.className = 'small muted';
+			close.disabled = true;
+			dlg.showModal();
+			var tick = setInterval(function () { state.textContent = 'Working: ' + elapsed() + '. Keep this page open until it finishes.'; }, 1000);
+			var poll = function () {
+				fetch('?progress=' + encodeURIComponent(site), { credentials: 'same-origin' })
+					.then(function (r) { return r.json(); })
+					.then(function (j) { if (!finished && j && !j.none && !j.done) { renderJob(j); } })
+					.catch(function () {})
+					.then(function () { if (!finished) { timer = setTimeout(poll, 1500); } });
+			};
+			timer = setTimeout(poll, 700);
+			var end = function (j, text) {
+				finished = true;
+				clearTimeout(timer);
+				clearInterval(tick);
+				if (j) { renderJob(j); }
+				state.textContent = text;
+				state.className = 'small ' + (j && j.ok ? 'good' : 'bad');
+				close.disabled = false;
+				close.focus();
+			};
+			var data = new FormData(form);
+			data.append('action', form.getAttribute('data-action') || 'install');
+			fetch(location.pathname, { method: 'POST', body: data, credentials: 'same-origin', headers: { 'X-CPM-Ajax': '1' } })
+				.then(function (r) { return r.json(); })
+				.then(function (res) {
+					var j = res && res.job;
+					if (j && j.done) { end(j, (j.ok ? 'Finished' : 'Stopped') + ' after ' + elapsed() + '.'); }
+					else { end(null, 'The manager finished but kept no record of the steps. Close this window to see the result.'); }
+				})
+				.catch(function (err) { end(null, 'Lost contact with the manager (' + err.message + '). The site may still be working; close this window and click Check in a minute.'); });
+		});
+	});
+	if (dlg) {
+		dlg.addEventListener('cancel', function (e) { if (document.getElementById('job-close').disabled) { e.preventDefault(); } });
+		document.getElementById('job-close').addEventListener('click', function () { location.reload(); });
+	}
+})();
+</script>
+</body>
+</html>
+<?php
 }

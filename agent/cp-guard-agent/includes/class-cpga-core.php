@@ -4,7 +4,9 @@
  *
  * Used both by the plugin (inside WordPress/ClassicPress) and by worker.php
  * (which runs WITHOUT loading WordPress, so it still works while core files
- * are being swapped). Nothing in this file may call a WordPress function.
+ * are being swapped). Nothing in this file may call a WordPress function,
+ * except plugins_report() and plugin_update(), which worker.php runs only after
+ * loading WordPress.
  *
  * @package   ClassicPressGuardAgent
  * @author    Carlton Web Development
@@ -18,7 +20,7 @@ class CPGA_Auth_Error extends RuntimeException {}
 
 class CPGA_Core {
 
-	const VERSION      = '1.1.0';
+	const VERSION      = '1.2.0';
 	const GUARD_BEGIN  = '// BEGIN ClassicPress Guard';
 	const GUARD_END    = '// END ClassicPress Guard';
 	const MU_FILE      = 'cp-guard-agent-guard.php';
@@ -43,6 +45,9 @@ class CPGA_Core {
 	public $data;
 	/** @var string[] Human-readable notes for the current request, returned to the manager. */
 	public $run_log = array();
+	/** @var array|null Progress of a long job (install), written to cpga-data/progress.php as it goes. */
+	private $progress = null;
+	private $progress_saved = 0;
 
 	public function __construct( $root, $content = null ) {
 		$this->root    = rtrim( str_replace( '\\', '/', $root ), '/' );
@@ -54,14 +59,68 @@ class CPGA_Core {
 	public static function locate() {
 		$content = dirname( __DIR__, 3 );
 		$root    = dirname( $content );
-		if ( ! is_file( $root . '/wp-settings.php' ) ) {
-			throw new RuntimeException( 'Could not find the site root (no wp-settings.php in ' . $root . ').' );
+		// wp-config.php counts too: while an install swaps the core files, wp-settings.php is
+		// missing for a minute or so, and the manager still needs to read the progress.
+		if ( ! is_file( $root . '/wp-settings.php' ) && ! is_file( $root . '/wp-config.php' ) && ! is_file( dirname( $root ) . '/wp-config.php' ) ) {
+			throw new RuntimeException( 'Could not find the site root (no wp-settings.php or wp-config.php in ' . $root . ').' );
 		}
 		return new self( $root, $content );
 	}
 
 	public function note( $message ) {
 		$this->run_log[] = $message;
+		if ( $this->progress ) {
+			$this->progress['lines'][] = array( 't' => microtime( true ), 'text' => $message );
+			$this->progress['detail']  = '';
+			$this->progress_save();
+		}
+	}
+
+	/* ------------------------------------------------------------------
+	 * Progress of a long job, so the manager can show each step while it runs.
+	 * ---------------------------------------------------------------- */
+
+	public function progress_start( $job ) {
+		$this->progress = array( 'job' => (string) $job, 'started' => time(), 'lines' => array(), 'detail' => '', 'done' => false, 'ok' => null );
+		$this->progress_save();
+	}
+
+	/** Detail for the current step (megabytes downloaded, table being backed up); saved at most twice a second. */
+	public function progress_detail( $text ) {
+		if ( ! $this->progress ) {
+			return;
+		}
+		$this->progress['detail'] = (string) $text;
+		if ( microtime( true ) - $this->progress_saved > 0.5 ) {
+			$this->progress_save();
+		}
+	}
+
+	public function progress_finish( $ok, $message ) {
+		if ( ! $this->progress ) {
+			return;
+		}
+		$this->progress['lines'][] = array( 't' => microtime( true ), 'text' => $message );
+		$this->progress['detail']  = '';
+		$this->progress['done']    = true;
+		$this->progress['ok']      = (bool) $ok;
+		$this->progress_save();
+		$this->progress = null;
+	}
+
+	private function progress_save() {
+		$this->progress['updated'] = time();
+		try {
+			$this->store_write( 'progress', $this->progress );
+		} catch ( Exception $e ) {
+			// Progress is a convenience; the job carries on without it.
+		}
+		$this->progress_saved = microtime( true );
+	}
+
+	/** The last job's progress, for the manager. */
+	public function progress_report() {
+		return $this->store_read( 'progress', null );
 	}
 
 	/* ------------------------------------------------------------------
@@ -180,8 +239,17 @@ class CPGA_Core {
 			case 'install_core':
 				return $this->install_core(
 					isset( $params['package'] ) ? (string) $params['package'] : '',
-					isset( $params['expect_cp'] ) ? (string) $params['expect_cp'] : ''
+					isset( $params['expect_cp'] ) ? (string) $params['expect_cp'] : '',
+					isset( $params['job'] ) ? (string) $params['job'] : ''
 				);
+			case 'progress':
+				return $this->progress_report();
+			case 'plugins':
+				return $this->plugins_report( ! empty( $params['refresh'] ) );
+			case 'plugin_update':
+				return $this->plugin_update( isset( $params['plugin'] ) ? (string) $params['plugin'] : '', isset( $params['job'] ) ? (string) $params['job'] : '' );
+			case 'plugin_restore':
+				return $this->plugin_restore( isset( $params['plugin'] ) ? (string) $params['plugin'] : '' );
 			case 'lock':
 				return $this->lock();
 			case 'unlock':
@@ -724,6 +792,13 @@ class CPGA_Core {
 				CURLOPT_TIMEOUT        => 300,
 				CURLOPT_FAILONERROR    => true,
 				CURLOPT_USERAGENT      => 'ClassicPress-Guard-Agent/' . self::VERSION,
+				CURLOPT_NOPROGRESS     => false,
+				CURLOPT_PROGRESSFUNCTION => function ( $ch, $total, $now ) {
+					if ( $now > 0 ) {
+						$this->progress_detail( 'Downloaded ' . number_format( $now / 1048576, 1 ) . ( $total > 0 ? ' of ' . number_format( $total / 1048576, 1 ) : '' ) . ' MB' );
+					}
+					return 0;
+				},
 			) );
 			$ok  = curl_exec( $ch );
 			$err = curl_error( $ch );
@@ -797,7 +872,8 @@ class CPGA_Core {
 		while ( $res && ( $row = $res->fetch_row() ) ) {
 			$tables[] = $row[0];
 		}
-		foreach ( $tables as $t ) {
+		foreach ( $tables as $i => $t ) {
+			$this->progress_detail( 'Table ' . ( $i + 1 ) . ' of ' . count( $tables ) . ': ' . $t );
 			$create = $db->query( "SHOW CREATE TABLE `$t`" )->fetch_row();
 			gzwrite( $gz, "DROP TABLE IF EXISTS `$t`;\n" . $create[1] . ";\n\n" );
 			$rows  = $db->query( "SELECT * FROM `$t`", MYSQLI_USE_RESULT );
@@ -835,13 +911,14 @@ class CPGA_Core {
 	 * Leaves wp-config.php, .htaccess and wp-content alone. The database upgrade
 	 * is run afterwards by the manager (it loads wp-admin/upgrade.php).
 	 */
-	public function install_core( $package, $expect_cp ) {
+	public function install_core( $package, $expect_cp, $job = '' ) {
 		if ( ! class_exists( 'ZipArchive' ) ) {
 			throw new RuntimeException( 'PHP zip extension is missing on this server.' );
 		}
 		@set_time_limit( 0 );
 		@ini_set( 'memory_limit', '256M' );
 		$this->ensure_data_dir();
+		$this->progress_start( $job );
 		$stamp = gmdate( 'Ymd-His' );
 		$tmp   = $this->data . '/tmp-' . $stamp;
 		if ( ! @mkdir( $tmp, 0750, true ) ) {
@@ -850,7 +927,9 @@ class CPGA_Core {
 
 		try {
 			// 1. Get and check the release.
+			$this->note( 'Downloading the release from GitHub.' );
 			$this->download( $package, $tmp . '/release.zip' );
+			$this->note( 'Unpacking it (' . number_format( filesize( $tmp . '/release.zip' ) / 1048576, 1 ) . ' MB).' );
 			$zip = new ZipArchive();
 			if ( true !== $zip->open( $tmp . '/release.zip' ) || ! $zip->extractTo( $tmp . '/x' ) ) {
 				throw new RuntimeException( 'Could not unpack the release.' );
@@ -873,9 +952,10 @@ class CPGA_Core {
 			if ( '' !== $expect_cp && 0 !== strpos( $new['cp'], ltrim( $expect_cp, 'vV' ) ) ) {
 				throw new RuntimeException( 'Expected ClassicPress ' . $expect_cp . ' but the download is ' . $new['cp'] . '.' );
 			}
-			$this->note( 'Downloaded ClassicPress ' . $new['cp'] . '.' );
+			$this->note( 'The download is ClassicPress ' . $new['cp'] . '.' );
 
 			// 2. Back up database and wp-config.php.
+			$this->note( 'Backing up the database and wp-config.php.' );
 			$bdir = $this->data . '/backups/' . $stamp;
 			if ( ! @mkdir( $bdir . '/core', 0750, true ) ) {
 				throw new RuntimeException( 'Could not create ' . $bdir );
@@ -888,8 +968,11 @@ class CPGA_Core {
 			$this->note( "Backed up $n database tables and wp-config.php to wp-content/cpga-data/backups/$stamp." );
 		} catch ( Exception $e ) {
 			self::rrmdir( $tmp );
+			$this->progress_finish( false, 'Stopped before changing anything: ' . $e->getMessage() );
 			throw $e;
 		}
+
+		$this->note( 'Moving the old core files into the backup and copying ClassicPress in.' );
 
 		// 3. Swap core. Anything that fails puts the old core back (and the lock, if there was one).
 		$was_locked = 'locked' === $this->lock_report()['state'];
@@ -928,6 +1011,7 @@ class CPGA_Core {
 				$this->set_core_perms( true );
 			}
 			$this->guard_log( 'Core install FAILED and was rolled back: ' . $e->getMessage() );
+			$this->progress_finish( false, 'Install failed, so the old core was put back: ' . $e->getMessage() );
 			throw new RuntimeException( 'Install failed and the old core was put back: ' . $e->getMessage() );
 		}
 
@@ -944,11 +1028,350 @@ class CPGA_Core {
 			$this->note( 'Deleted old backup ' . $oldb . '.' );
 		}
 
+		$this->progress_finish( true, 'Finished on the site.' );
 		return array(
 			'installed' => $new['cp'],
 			'db_target' => $new['db'],
 			'backup'    => $stamp,
 		);
+	}
+
+	/* ------------------------------------------------------------------
+	 * Plugins: list available updates and update one plugin.
+	 *
+	 * plugins_report() and plugin_update() call WordPress functions; worker.php
+	 * loads WordPress (at the top level) before dispatching them, with file
+	 * changes allowed for that one signed request. plugin_restore() doesn't load
+	 * WordPress, so it still works when a broken plugin stops WordPress loading.
+	 * ---------------------------------------------------------------- */
+
+	/** Actions that need WordPress loaded first. */
+	public static function needs_wordpress( $action ) {
+		return in_array( $action, array( 'plugins', 'plugin_update' ), true );
+	}
+
+	private static function check_plugin_file( $file ) {
+		if ( ! preg_match( '~^[A-Za-z0-9._\-]+(/[A-Za-z0-9._\-]+)?\.php$~', $file ) || false !== strpos( $file, '..' ) ) {
+			throw new RuntimeException( 'Not a plugin file name: ' . $file );
+		}
+		if ( 0 === strpos( $file, 'cp-guard-agent/' ) ) {
+			throw new RuntimeException( 'The agent can\'t update itself this way. Upload the new version by FTP or the host\'s file manager.' );
+		}
+	}
+
+	private function wp_admin_includes() {
+		if ( ! defined( 'ABSPATH' ) || ! function_exists( 'get_option' ) ) {
+			throw new RuntimeException( 'WordPress isn\'t loaded.' );
+		}
+		require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		require_once ABSPATH . 'wp-admin/includes/file.php';
+		require_once ABSPATH . 'wp-admin/includes/misc.php';
+		require_once ABSPATH . 'wp-admin/includes/update.php';
+		require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+		require_once __DIR__ . '/class-cpga-upgrader-skin.php';
+		if ( DISALLOW_FILE_MODS ) {
+			throw new RuntimeException( 'DISALLOW_FILE_MODS is set to true somewhere other than the guard block in wp-config.php, so plugins can\'t be updated from here.' );
+		}
+		// Some paid plugins only offer updates to an administrator.
+		$admins = get_users( array( 'role' => 'administrator', 'number' => 1, 'fields' => 'ID' ) );
+		if ( $admins ) {
+			wp_set_current_user( (int) $admins[0] );
+		}
+	}
+
+	/** Why an update can't go on this site (it needs a newer WordPress or PHP), or null. */
+	private function update_blocker( array $u ) {
+		global $wp_version;
+		$wpv = preg_replace( '/[^0-9.].*$/', '', (string) $wp_version );
+		$cp  = $this->read_version()['cp'];
+		if ( ! empty( $u['requires'] ) && version_compare( (string) $u['requires'], $wpv, '>' ) ) {
+			return 'Needs WordPress ' . $u['requires'] . ' or newer; ' . ( $cp ? 'ClassicPress ' . $cp . ' reports ' : 'this site is ' ) . $wpv . '.';
+		}
+		if ( ! empty( $u['requires_php'] ) && version_compare( (string) $u['requires_php'], PHP_VERSION, '>' ) ) {
+			return 'Needs PHP ' . $u['requires_php'] . ' or newer; this server has ' . PHP_VERSION . '.';
+		}
+		return null;
+	}
+
+	/**
+	 * Have WordPress ask WordPress.org (and plugins with their own updater) for updates.
+	 * WordPress gives WordPress.org only 3 seconds outside of cron; allow 30. Returns
+	 * WordPress.org's answer (or error), or null when WordPress didn't ask.
+	 */
+	private function check_plugin_updates() {
+		$seen   = null;
+		$debug  = function ( $response, $context, $class, $args, $url ) use ( &$seen ) {
+			if ( false !== strpos( (string) $url, 'update-check' ) ) {
+				$seen = $response;
+			}
+		};
+		$longer = function ( $args, $url ) {
+			if ( false !== strpos( (string) $url, 'update-check' ) ) {
+				$args['timeout'] = max( 30, isset( $args['timeout'] ) ? (int) $args['timeout'] : 0 );
+			}
+			return $args;
+		};
+		$final  = null;
+		$keep   = function ( $value ) use ( &$final ) {
+			$final = $value;
+			return $value;
+		};
+		add_action( 'http_api_debug', $debug, 10, 5 );
+		add_filter( 'http_request_args', $longer, 10, 2 );
+		add_filter( 'pre_set_site_transient_update_plugins', $keep, PHP_INT_MAX );
+		wp_update_plugins();
+		remove_action( 'http_api_debug', $debug, 10 );
+		remove_filter( 'http_request_args', $longer, 10 );
+		remove_filter( 'pre_set_site_transient_update_plugins', $keep, PHP_INT_MAX );
+
+		// If WordPress built a fresh list but couldn't save it (the ClassicPress 2.x
+		// transient bug described in plugins_report), save it directly.
+		if ( is_object( $final ) && isset( $final->response ) ) {
+			$now = get_site_transient( 'update_plugins' );
+			if ( ! is_object( $now ) || ! isset( $now->last_checked, $final->last_checked ) || $now->last_checked !== $final->last_checked ) {
+				if ( is_multisite() ) {
+					set_site_transient( 'update_plugins', $final );
+				} else {
+					update_option( '_site_transient_update_plugins', $final, 'no' );
+				}
+			}
+		}
+		if ( is_wp_error( $seen ) ) {
+			throw new RuntimeException( 'WordPress couldn\'t reach WordPress.org to check for plugin updates: ' . $seen->get_error_message() );
+		}
+		if ( is_array( $seen ) && 200 !== (int) wp_remote_retrieve_response_code( $seen ) ) {
+			throw new RuntimeException( 'WordPress.org answered the plugin update check with HTTP ' . wp_remote_retrieve_response_code( $seen ) . '.' );
+		}
+		return $seen;
+	}
+
+	/** Installed plugins, each with any update WordPress knows about and whether it fits this site. */
+	public function plugins_report( $refresh ) {
+		global $wp_version;
+		$this->wp_admin_includes();
+		if ( $refresh ) {
+			// Mark the saved list as stale rather than deleting it. In ClassicPress 2.x
+			// (WordPress 6.2 code) deleting a site transient makes every later save of it
+			// in the same request fail silently, so the fresh list would be lost.
+			$t = get_site_transient( 'update_plugins' );
+			if ( is_object( $t ) ) {
+				$t->last_checked = 0;
+				set_site_transient( 'update_plugins', $t );
+			}
+		}
+		$asked = $this->check_plugin_updates();
+		if ( $refresh && null === $asked ) {
+			throw new RuntimeException( 'WordPress didn\'t ask WordPress.org for plugin updates. Outgoing requests may be turned off on this site (for example WP_HTTP_BLOCK_EXTERNAL in wp-config.php).' );
+		}
+		$t    = get_site_transient( 'update_plugins' );
+		$resp = ( is_object( $t ) && isset( $t->response ) ) ? (array) $t->response : array();
+		$out  = array();
+		foreach ( get_plugins() as $file => $p ) {
+			if ( 0 === strpos( $file, 'cp-guard-agent/' ) ) {
+				continue;
+			}
+			$item = array(
+				'file'    => $file,
+				'name'    => $p['Name'],
+				'version' => $p['Version'],
+				'active'  => is_plugin_active( $file ),
+				'update'  => null,
+			);
+			if ( isset( $resp[ $file ] ) ) {
+				$u = (array) $resp[ $file ];
+				if ( ! empty( $u['new_version'] ) ) {
+					$why            = $this->update_blocker( $u );
+					$item['update'] = array(
+						'version'      => (string) $u['new_version'],
+						'requires'     => isset( $u['requires'] ) ? (string) $u['requires'] : '',
+						'requires_php' => isset( $u['requires_php'] ) ? (string) $u['requires_php'] : '',
+						'tested'       => isset( $u['tested'] ) ? (string) $u['tested'] : '',
+						'ok'           => null === $why && ! empty( $u['package'] ),
+						'why'          => $why ? $why : ( empty( $u['package'] ) ? 'No download offered (a paid plugin may need its licence activated on the site).' : null ),
+					);
+				}
+			}
+			$out[] = $item;
+		}
+		return array(
+			'wp_version' => preg_replace( '/[^0-9.].*$/', '', (string) $wp_version ),
+			'checked'    => time(),
+			'plugins'    => $out,
+		);
+	}
+
+	/** Back up one plugin, update it with WordPress's own updater, and turn it back on if it was on. */
+	public function plugin_update( $file, $job = '' ) {
+		self::check_plugin_file( $file );
+		$this->wp_admin_includes();
+		$this->progress_start( $job );
+		try {
+			$all = get_plugins();
+			if ( ! isset( $all[ $file ] ) ) {
+				throw new RuntimeException( 'There is no plugin ' . $file . ' on this site.' );
+			}
+			$name = $all[ $file ]['Name'];
+			$old  = $all[ $file ]['Version'];
+			$this->note( 'Asking WordPress for the latest update information.' );
+			$this->check_plugin_updates();
+			$t = get_site_transient( 'update_plugins' );
+			$u = ( is_object( $t ) && isset( $t->response[ $file ] ) ) ? (array) $t->response[ $file ] : null;
+			if ( ! $u || empty( $u['package'] ) ) {
+				throw new RuntimeException( 'WordPress has no update for ' . $name . ' right now.' );
+			}
+			$why = $this->update_blocker( $u );
+			if ( $why ) {
+				throw new RuntimeException( 'Held back: ' . $why );
+			}
+			if ( 'direct' !== get_filesystem_method( array(), WP_PLUGIN_DIR ) ) {
+				throw new RuntimeException( 'WordPress can\'t write plugin files directly on this server (it would ask for FTP details), so plugins can\'t be updated from here.' );
+			}
+			$was_active = is_plugin_active( $file );
+			$network    = is_multisite() && is_plugin_active_for_network( $file );
+
+			// Back up the plugin's folder (or its single file).
+			$slug  = dirname( $file );
+			$src   = '.' === $slug ? WP_PLUGIN_DIR . '/' . $file : WP_PLUGIN_DIR . '/' . $slug;
+			$key   = '.' === $slug ? basename( $file, '.php' ) : $slug;
+			$bdir  = $this->data . '/plugin-backups/' . $key . '-' . gmdate( 'Ymd-His' );
+			$this->note( 'Backing up ' . $name . ' ' . $old . ' to wp-content/cpga-data/plugin-backups/' . basename( $bdir ) . '.' );
+			$this->ensure_data_dir();
+			if ( ! @mkdir( $bdir, 0750, true ) ) {
+				throw new RuntimeException( 'Could not create ' . $bdir );
+			}
+			if ( is_dir( $src ) ) {
+				self::copy_tree( $src, $bdir . '/files' );
+			} elseif ( ! @mkdir( $bdir . '/files', 0750 ) || ! @copy( $src, $bdir . '/files/' . basename( $src ) ) ) {
+				throw new RuntimeException( 'Could not back up ' . $src );
+			}
+			file_put_contents( $bdir . '/info.json', json_encode( array(
+				'file'    => $file,
+				'name'    => $name,
+				'version' => $old,
+				'dest'    => $src,
+				'active'  => $was_active,
+				'network' => $network,
+				'time'    => time(),
+			), JSON_UNESCAPED_SLASHES ) );
+
+			// Update. The skin passes WordPress's own messages to the progress window.
+			$this->note( 'Updating ' . $name . ' from ' . $old . ' to ' . $u['new_version'] . ' with WordPress\'s updater.' );
+			$skin     = new CPGA_Upgrader_Skin( $this );
+			$upgrader = new Plugin_Upgrader( $skin );
+			$result   = $upgrader->upgrade( $file, array( 'clear_update_cache' => true ) );
+			if ( is_wp_error( $result ) || ! $result || $skin->errors ) {
+				$msg = is_wp_error( $result ) ? $result->get_error_message() : ( $skin->errors ? implode( ' ', $skin->errors ) : 'the updater reported failure' );
+				$this->note( 'The update failed (' . $msg . '). Putting ' . $old . ' back.' );
+				$this->restore_plugin_backup( $bdir );
+				throw new RuntimeException( 'The update failed (' . $msg . '), so ' . $name . ' ' . $old . ' was put back.' );
+			}
+
+			wp_clean_plugins_cache( false );
+			$now = get_plugins();
+			$new = isset( $now[ $file ] ) ? $now[ $file ]['Version'] : '?';
+			if ( $was_active && ! is_plugin_active( $file ) ) {
+				$this->note( 'Turning ' . $name . ' back on.' );
+				$act = activate_plugin( $file, '', $network, true );
+				if ( is_wp_error( $act ) ) {
+					$this->note( 'Could not turn it back on: ' . $act->get_error_message() );
+				}
+			}
+			@unlink( ABSPATH . '.maintenance' );
+			$this->prune_plugin_backups( $key );
+			$this->guard_log( 'Plugin ' . $name . ' updated from ' . $old . ' to ' . $new . ' by ClassicPress Manager (backup ' . basename( $bdir ) . ')' );
+			$this->note( 'Updated ' . $name . ' from ' . $old . ' to ' . $new . '.' );
+			$this->progress_finish( true, 'Finished on the site.' );
+			return array(
+				'file'   => $file,
+				'name'   => $name,
+				'old'    => $old,
+				'new'    => $new,
+				'backup' => basename( $bdir ),
+			);
+		} catch ( Exception $e ) {
+			$this->progress_finish( false, 'Stopped: ' . $e->getMessage() );
+			throw $e;
+		}
+	}
+
+	/** Put back the newest backup of a plugin. Works without WordPress. */
+	public function plugin_restore( $file ) {
+		self::check_plugin_file( $file );
+		$slug = dirname( $file );
+		$key  = '.' === $slug ? basename( $file, '.php' ) : $slug;
+		$dirs = glob( $this->data . '/plugin-backups/' . $key . '-*', GLOB_ONLYDIR );
+		if ( ! $dirs ) {
+			throw new RuntimeException( 'There is no backup of ' . $file . '.' );
+		}
+		rsort( $dirs );
+		return $this->restore_plugin_backup( $dirs[0] );
+	}
+
+	private function restore_plugin_backup( $bdir ) {
+		$info = json_decode( (string) @file_get_contents( $bdir . '/info.json' ), true );
+		if ( ! is_array( $info ) || empty( $info['dest'] ) || empty( $info['file'] ) ) {
+			throw new RuntimeException( 'The backup in ' . $bdir . ' is incomplete.' );
+		}
+		$dest = $info['dest'];
+		if ( 0 !== strpos( str_replace( '\\', '/', $dest ), rtrim( str_replace( '\\', '/', $this->content ), '/' ) . '/plugins/' ) ) {
+			throw new RuntimeException( 'The backup points outside wp-content/plugins.' );
+		}
+		if ( is_dir( $dest ) ) {
+			self::rrmdir( $dest );
+		} elseif ( is_file( $dest ) ) {
+			@unlink( $dest );
+		}
+		if ( '.' === dirname( $info['file'] ) ) {
+			if ( ! @copy( $bdir . '/files/' . basename( $dest ), $dest ) ) {
+				throw new RuntimeException( 'Could not copy the backup back to ' . $dest );
+			}
+		} else {
+			self::copy_tree( $bdir . '/files', $dest );
+		}
+		@unlink( $this->root . '/.maintenance' );
+		$reactivated = ! empty( $info['active'] ) && empty( $info['network'] ) && $this->activate_in_db( $info['file'] );
+		$this->guard_log( 'Plugin ' . $info['name'] . ' ' . $info['version'] . ' restored from backup ' . basename( $bdir ) );
+		$this->note( 'Put ' . $info['name'] . ' ' . $info['version'] . ' back from the backup' . ( $reactivated ? ' and turned it back on' : '' ) . '.' );
+		return array(
+			'name'        => $info['name'],
+			'version'     => $info['version'],
+			'reactivated' => $reactivated,
+		);
+	}
+
+	/** Add a plugin to active_plugins directly in the database (WordPress may be unable to load). */
+	private function activate_in_db( $file ) {
+		$db     = $this->db();
+		$prefix = $this->read_config()['prefix'];
+		$opt    = $this->options( $db, array( 'active_plugins' ) );
+		$list   = isset( $opt['active_plugins'] ) ? @unserialize( $opt['active_plugins'], array( 'allowed_classes' => false ) ) : array();
+		if ( ! is_array( $list ) ) {
+			$list = array();
+		}
+		if ( in_array( $file, $list, true ) ) {
+			$db->close();
+			return false;
+		}
+		$list[] = $file;
+		sort( $list );
+		$value = serialize( array_values( $list ) );
+		$stmt  = $db->prepare( "UPDATE `{$prefix}options` SET option_value = ? WHERE option_name = 'active_plugins'" );
+		$stmt->bind_param( 's', $value );
+		$ok = $stmt->execute();
+		$db->close();
+		return (bool) $ok;
+	}
+
+	/** Keep the 3 newest backups of each plugin. */
+	private function prune_plugin_backups( $key ) {
+		$dirs = glob( $this->data . '/plugin-backups/' . $key . '-*', GLOB_ONLYDIR );
+		if ( ! $dirs ) {
+			return;
+		}
+		rsort( $dirs );
+		foreach ( array_slice( $dirs, 3 ) as $old ) {
+			self::rrmdir( $old );
+		}
 	}
 
 	/* ------------------------------------------------------------------
