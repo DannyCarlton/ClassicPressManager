@@ -432,6 +432,13 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'plugin updated.' ), $log );
 				break;
 
+			case 'plugin_update_all':
+				$log = cpm_plugin_update_all( $id );
+				$job = cpm_job( $id );
+				$last = $job ? end( $job['lines'] ) : null;
+				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'plugins updated.' ), $log );
+				break;
+
 			case 'trust_cert':
 				cpm_trust_cert( $id );
 				cpm_refresh( $id );
@@ -455,7 +462,7 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 	}
 	if ( $ajax ) {
 		header( 'Content-Type: application/json; charset=utf-8' );
-		echo json_encode( array( 'done' => true, 'job' => in_array( $action, array( 'install', 'plugin_update' ), true ) ? cpm_job_report( $id ) : null ) );
+		echo json_encode( array( 'done' => true, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all' ), true ) ? cpm_job_report( $id ) : null ) );
 		exit;
 	}
 	cpm_redirect();
@@ -838,6 +845,13 @@ ob_start();
 									<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 									<button class="btn small" name="action" value="plugins">Check plugin updates</button>
 								</form>
+								<?php if ( $pl && $pl_count['ready'] >= 2 ) : ?>
+									<form method="post" class="inline js-job" data-action="plugin_update_all" data-title="<?php echo h( 'Updating ' . $pl_count['ready'] . ' plugins on ' . $s['label'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Update all ' . $pl_count['ready'] . ' plugins on ' . $s['label'] . "?\n\nThey are updated one at a time, each backed up first and followed by a check that the site still loads. If one breaks the site, its old version goes back and the rest are left alone. Takes about 10 to 20 seconds per plugin." ) ); ?>);">
+										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+										<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+										<button class="btn small primary" name="action" value="plugin_update_all">Update all (<?php echo (int) $pl_count['ready']; ?>)</button>
+									</form>
+								<?php endif; ?>
 							<?php endif; ?>
 						</<?php echo $pl_fold ? 'summary' : 'div'; ?>>
 						<?php if ( $pl_ok && $pl_rows ) : ?>
@@ -1365,12 +1379,15 @@ function cpm_page_end() {
 	var esc = function (s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; };
 	var fmt = function (sec) { var m = Math.floor(sec / 60), s = sec % 60; return m + ':' + (s < 10 ? '0' : '') + s; };
 	var renderJob = function (j) {
-		var html = '';
+		var html = '', lastSite = -1;
+		(j.lines || []).forEach(function (l, i) { if (l.site) { lastSite = i; } });
 		(j.lines || []).forEach(function (l, i) {
 			var last = i === j.lines.length - 1;
 			var cls = last ? (j.done ? (j.ok ? 'ok' : 'fail') : 'now') : 'done';
 			html += '<li class="' + cls + '">' + esc(l.text);
-			if (l.site) {
+			// The site's own steps go under the latest "Asking the site" line (in Update all,
+			// the plugin being updated now).
+			if (l.site && i === lastSite) {
 				var sp = j.site_progress, sub = '';
 				if (sp && sp.lines) {
 					sp.lines.forEach(function (s, k) {
