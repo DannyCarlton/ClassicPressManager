@@ -3,8 +3,8 @@ Options -Indexes
 DirectoryIndex index.php
 
 # Only index.php is meant to be opened in a browser.
-<FilesMatch "^(config|config\.sample|check)\.php$">
+<FilesMatch "^(config|config\.sample|check)\.php$|^(Dockerfile|docker-compose\.yml)$">
 	Require all denied
 </FilesMatch>
-RedirectMatch 403 /(data|lib|agent|tools|tests|dist)(/|$)
-RedirectMatch 403 /\.git
+RedirectMatch 403 /(data|lib|agent|tools|tests|dist|docker)(/|$)
+RedirectMatch 403 /\.(git|github|dockerignore)

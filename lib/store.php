@@ -60,9 +60,11 @@ abstract class CPM_Store {
 			$this->save_site( $id, $site );
 			$n++;
 		}
-		$release = $from->get( 'release' );
-		if ( $release ) {
-			$this->set( 'release', $release );
+		foreach ( array( 'release', 'settings', 'site_order' ) as $name ) {
+			$value = $from->get( $name );
+			if ( null !== $value ) {
+				$this->set( $name, $value );
+			}
 		}
 		foreach ( $from->log_tail( 5000 ) as $line ) {
 			$this->log( $line );

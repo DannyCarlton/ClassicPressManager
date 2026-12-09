@@ -51,6 +51,11 @@ function cpm_release_public_key( $root = null ) {
 
 /** Why this installation can't update itself from here, or null. */
 function cpm_self_update_blocker() {
+	// Set by the Docker image. Files changed inside a container are lost when it's
+	// recreated, so a container is updated by pulling the new image instead.
+	if ( getenv( 'CPM_DOCKER' ) ) {
+		return 'This manager runs in a Docker container, so update it by pulling the new image (docker compose pull, then docker compose up -d), not from here. Your settings and sites are kept in the data volume.';
+	}
 	if ( file_exists( CPM_ROOT . '/.git' ) ) {
 		return 'This manager is a git checkout, so it updates with git pull, not from here.';
 	}

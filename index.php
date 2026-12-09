@@ -327,6 +327,7 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 	$sites  = cpm_sites();
 	$site   = isset( $sites[ $id ] ) ? $sites[ $id ] : null;
 	$label  = $site ? $site['label'] : '';
+	$failed = null;
 
 	try {
 		switch ( $action ) {
@@ -529,15 +530,36 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				$last = $job ? end( $job['lines'] ) : null;
 				cpm_flash( 'good', $last ? $last['text'] : 'The manager was updated.', $log );
 				break;
+
+			case 'reorder':
+				// The whole list, from dragging or the arrow keys on the page.
+				cpm_save_site_order( explode( ',', isset( $_POST['order'] ) ? (string) $_POST['order'] : '' ) );
+				break;
+
+			case 'move_site':
+				// One step up or down (the arrow buttons; the page does this without reloading when it can).
+				$ids = array_map( 'strval', array_keys( $sites ) );
+				$pos = array_search( $id, $ids, true );
+				if ( false === $pos ) {
+					throw new RuntimeException( 'Unknown site.' );
+				}
+				$to = ( isset( $_POST['dir'] ) && 'up' === $_POST['dir'] ) ? $pos - 1 : $pos + 1;
+				if ( $to >= 0 && $to < count( $ids ) ) {
+					$ids[ $pos ] = $ids[ $to ];
+					$ids[ $to ]  = $id;
+					cpm_save_site_order( $ids );
+				}
+				break;
 		}
 	} catch ( Exception $e ) {
-		$log = $e instanceof CPM_Agent_Error ? $e->agent_log : array();
+		$failed = $e->getMessage();
+		$log    = $e instanceof CPM_Agent_Error ? $e->agent_log : array();
 		cpm_log( ( $label ? $label . ': ' : '' ) . 'ERROR ' . $e->getMessage() );
 		cpm_flash( 'bad', ( $label ? $label . ': ' : '' ) . $e->getMessage(), $log );
 	}
 	if ( $ajax ) {
 		header( 'Content-Type: application/json; charset=utf-8' );
-		echo json_encode( array( 'done' => true, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'theme_update', 'theme_update_all', 'agent_update', 'manager_update' ), true ) ? cpm_job_report( $id ) : null ) );
+		echo json_encode( array( 'done' => true, 'error' => $failed, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'theme_update', 'theme_update_all', 'agent_update', 'manager_update' ), true ) ? cpm_job_report( $id ) : null ) );
 		exit;
 	}
 	cpm_redirect();
@@ -737,21 +759,56 @@ ob_start();
 
 <?php if ( $sites ) : ?>
 <section class="card table-card" id="sites">
-<div class="panel-hdr"><h2>Sites</h2><span class="muted small">Type in the search box above (or press /) to filter.</span></div>
+<div class="panel-hdr"><h2>Sites</h2><span class="muted small">Type in the search box above (or press /) to filter.<?php echo count( $sites ) > 1 ? ' Drag a site by its grip to move it.' : ''; ?></span>
+	<span id="order-state" class="small" role="status"></span>
+	<?php if ( count( $sites ) > 1 ) : ?>
+		<label class="sort-by">Show
+			<select id="site-sort" title="Only changes what you see here; your order stays saved.">
+				<option value="custom">in your order</option>
+				<option value="name">by name</option>
+				<option value="attention">needs attention first</option>
+			</select>
+		</label>
+	<?php endif; ?>
+</div>
 <div class="table-wrap">
 <table class="sites">
 	<thead><tr><th>Site</th><th>Software</th><th>Database</th><th>Lock</th><th>Actions</th></tr></thead>
-	<tbody>
 	<?php foreach ( $sites as $id => $s ) :
+		$id   = (string) $id;
 		$st   = isset( $s['status'] ) ? $s['status'] : null;
 		$lock = $st ? $st['lock'] : null;
 		$is_wp = $st && 'WordPress' === $st['software'];
 		// Ignore build details after '+' (2.7.4+migration.20261021 is 2.7.4), as version numbers should.
 		$older = $st && ! $is_wp && $release && version_compare( preg_replace( '/\+.*$/', '', (string) $st['cp_version'] ), $release['version'], '<' );
+		// For "needs attention first": 0 broken or unreachable, 1 unprotected or alerts, 2 updates waiting, 3 fine.
+		if ( ! $st || $is_wp || ! empty( $s['health']['problem'] ) || ! empty( $s['cert_problem'] ) || ! empty( $s['error'] ) ) {
+			$attn = 0;
+		} elseif ( ! empty( $s['alerts'] ) || ! empty( $s['convert_blocked'] ) || ( $lock && 'locked' !== $lock['state'] ) ) {
+			$attn = 1;
+		} elseif ( $older || in_array( cpm_agent_state( $s ), array( 'outdated', 'manual' ), true )
+			|| ( ! empty( $s['plugins']['plugins'] ) && cpm_plugin_counts( $s['plugins'] )['ready'] )
+			|| ( ! empty( $s['themes']['themes'] ) && cpm_ext_counts( $s['themes'], 'theme' )['ready'] ) ) {
+			$attn = 2;
+		} else {
+			$attn = 3;
+		}
+		$move = function ( $dir ) use ( $csrf, $id, $s ) {
+			$up = 'up' === $dir;
+			return '<form method="post" class="move-form"><input type="hidden" name="csrf" value="' . h( $csrf ) . '"><input type="hidden" name="site" value="' . h( $id ) . '"><input type="hidden" name="dir" value="' . $dir . '">'
+				. '<button class="mv mv-' . $dir . '" name="action" value="move_site" title="Move ' . $dir . '" aria-label="' . h( 'Move ' . $s['label'] . ' ' . $dir ) . '">'
+				. '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="' . ( $up ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4' ) . '" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button></form>';
+		};
 		?>
+	<tbody class="site-group" data-id="<?php echo h( $id ); ?>" data-name="<?php echo h( $s['label'] ); ?>" data-attn="<?php echo (int) $attn; ?>">
 		<tr class="<?php echo $is_wp ? 'row-wp' : ''; ?>">
 			<td>
 				<div class="site-cell">
+					<div class="mover">
+						<?php echo $move( 'up' ); ?>
+						<button type="button" class="grip" title="Drag to move this site (or focus it and use the up and down arrow keys)" aria-label="<?php echo h( 'Reorder ' . $s['label'] . ': use the up and down arrow keys' ); ?>"><svg viewBox="0 0 16 16" aria-hidden="true"><g fill="currentColor"><circle cx="6" cy="4" r="1.25"/><circle cx="10" cy="4" r="1.25"/><circle cx="6" cy="8" r="1.25"/><circle cx="10" cy="8" r="1.25"/><circle cx="6" cy="12" r="1.25"/><circle cx="10" cy="12" r="1.25"/></g></svg></button>
+						<?php echo $move( 'down' ); ?>
+					</div>
 					<?php $icon = isset( $s['icon']['data'] ) ? (string) $s['icon']['data'] : ''; ?>
 					<?php if ( 0 === strpos( $icon, 'data:image/' ) ) : ?>
 						<img class="site-ico" src="<?php echo h( $icon ); ?>" alt="" width="24" height="24">
@@ -1169,8 +1226,8 @@ ob_start();
 				</details>
 			</td>
 		</tr>
-	<?php endforeach; ?>
 	</tbody>
+	<?php endforeach; ?>
 </table>
 </div>
 </section>
@@ -1380,12 +1437,29 @@ table.sites{width:100%;border-collapse:collapse}
 .sites td{padding:12px 14px;vertical-align:top}
 .site-cell{display:flex;align-items:flex-start;gap:10px}
 .site-text{min-width:0}
+/* Moving sites: up / grip / down beside each site's name */
+.mover{flex:none;display:flex;flex-direction:column;align-items:center;margin:-5px 0 0 -8px}
+.mover form{display:block;margin:0}
+.mover button{display:grid;place-items:center;width:22px;height:16px;padding:0;border:0;border-radius:5px;background:transparent;color:#b3aabd;cursor:pointer}
+.mover button svg{width:14px;height:14px}
+.mover .grip{height:22px;cursor:grab;touch-action:none}
+.mover button:hover,.mover button:focus-visible{color:var(--cp-aqua);background:#e8f4f7;outline:none}
+.mover button:focus-visible{box-shadow:0 0 0 2px rgba(5,127,153,.45)}
+tbody.site-group:first-of-type .mv-up,tbody.site-group:last-of-type .mv-down{visibility:hidden}
+tbody.site-group:only-of-type .mover,table.sites.sorted .mover{display:none}
+tbody.site-group.dragging td{background:#eef7f9}
+tbody.site-group.dragging .grip{color:var(--cp-aqua);cursor:grabbing}
+body.row-drag,body.row-drag *{cursor:grabbing!important;user-select:none}
+label.sort-by{display:flex;align-items:center;gap:6px;margin:0 0 0 auto;font-size:12.5px;color:var(--muted)}
+label.sort-by select{font-size:12.5px;padding:3px 6px}
+#order-state{color:var(--good)}
+#order-state.bad{color:var(--bad)}
 .agent-up,form.inline.agent-up{display:block;margin-top:6px}
 .warn{color:var(--warn)}
 .site-ico{flex:none;width:24px;height:24px;margin-top:1px;border-radius:5px;object-fit:contain}
 .site-ico.letter{display:inline-flex;align-items:center;justify-content:center;background:var(--cp-violet);color:#fff;font-size:13px;font-weight:600;line-height:1}
 .sites tr.details-row td{padding-top:0;border-bottom:1px solid var(--line)}
-.sites tbody tr:last-child td{border-bottom:0}
+.sites tbody:last-of-type tr:last-child td{border-bottom:0}
 .sites tr.row-wp td:first-child{box-shadow:inset 4px 0 0 var(--bad)}
 .badge{display:inline-block;padding:2px 11px;border-radius:99px;font-size:12px;font-weight:600;line-height:20px;color:#fff;background:var(--muted)}
 .badge.cp{background:var(--cp-aqua)}
@@ -1708,6 +1782,158 @@ function cpm_page_end() {
 		if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) { e.preventDefault(); q.focus(); }
 		if (e.key === 'Escape' && document.activeElement === q) { q.value = ''; q.dispatchEvent(new Event('input')); q.blur(); }
 	});
+
+	// Site order. Each site is its own <tbody> (its row plus its details row). Drag the grip,
+	// or focus it and use the arrow keys, or click the small up/down arrows; the order is
+	// saved in the manager's storage. "Show" only changes the view, and is remembered here.
+	var table = document.querySelector('table.sites');
+	if (table) {
+		var groups = function () { return Array.prototype.slice.call(table.querySelectorAll('tbody.site-group')); };
+		var idsNow = function () { return groups().map(function (g) { return g.getAttribute('data-id'); }); };
+		var saved = idsNow();
+		var sortSel = document.getElementById('site-sort');
+		var orderState = document.getElementById('order-state');
+		var csrfIn = document.querySelector('input[name=csrf]');
+		var custom = function () { return !sortSel || sortSel.value === 'custom'; };
+		var say = function (text, bad) {
+			if (!orderState) { return; }
+			orderState.textContent = text;
+			orderState.className = 'small' + (bad ? ' bad' : '');
+			clearTimeout(say.t);
+			if (!bad) { say.t = setTimeout(function () { orderState.textContent = ''; }, 2500); }
+		};
+		var saveTimer = null;
+		var saveOrder = function () {
+			var ids = idsNow();
+			if (ids.join(',') === saved.join(',')) { return; }
+			var before = saved;
+			saved = ids;
+			var data = new FormData();
+			data.append('csrf', csrfIn ? csrfIn.value : '');
+			data.append('action', 'reorder');
+			data.append('order', ids.join(','));
+			fetch(location.pathname, { method: 'POST', body: data, credentials: 'same-origin', headers: { 'X-CPM-Ajax': '1' } })
+				.then(function (r) { return r.json(); })
+				.then(function (res) {
+					if (!res || !res.done) { throw new Error('no answer from the manager'); }
+					if (res.error) { throw new Error(res.error); }
+					say('Order saved.');
+				})
+				.catch(function (err) {
+					saved = before;
+					say('The new order wasn’t saved (' + err.message + '). Reload the page to see the saved order.', true);
+				});
+		};
+		var queueSave = function () { clearTimeout(saveTimer); saveTimer = setTimeout(saveOrder, 400); };
+		// Move a site one place; false at the top or bottom.
+		var step = function (g, dir) {
+			var other = dir < 0 ? g.previousElementSibling : g.nextElementSibling;
+			if (!other || !other.classList.contains('site-group')) { return false; }
+			table.insertBefore(dir < 0 ? g : other, dir < 0 ? other : g);
+			return true;
+		};
+
+		table.querySelectorAll('form.move-form').forEach(function (f) {
+			f.addEventListener('submit', function (e) {
+				e.preventDefault();
+				if (!custom()) { return; }
+				var g = f.closest('tbody.site-group');
+				if (step(g, f.querySelector('[name=dir]').value === 'up' ? -1 : 1)) {
+					// At the top or bottom this arrow hides; keep the keyboard on the grip.
+					var b = f.querySelector('button');
+					if (getComputedStyle(b).visibility === 'hidden') { g.querySelector('.grip').focus(); }
+					g.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+					queueSave();
+				}
+			});
+		});
+
+		table.addEventListener('keydown', function (e) {
+			var grip = e.target.closest ? e.target.closest('.grip') : null;
+			if (!grip || !custom() || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) { return; }
+			e.preventDefault();
+			var g = grip.closest('tbody.site-group');
+			if (step(g, e.key === 'ArrowUp' ? -1 : 1)) {
+				grip.focus();
+				g.scrollIntoView({ block: 'nearest' });
+				queueSave();
+			}
+		});
+
+		// Dragging with a mouse, pen or finger. A site takes another's place once the pointer
+		// passes the middle of that site's main row.
+		var drag = null;
+		table.addEventListener('pointerdown', function (e) {
+			var grip = e.target.closest ? e.target.closest('.grip') : null;
+			if (!grip || !custom() || (e.pointerType === 'mouse' && e.button !== 0)) { return; }
+			e.preventDefault();
+			drag = { g: grip.closest('tbody.site-group'), id: e.pointerId };
+			try { grip.setPointerCapture(e.pointerId); } catch (err) {}
+			drag.g.classList.add('dragging');
+			body.classList.add('row-drag');
+			grip.focus();
+		});
+		table.addEventListener('pointermove', function (e) {
+			if (!drag || e.pointerId !== drag.id) { return; }
+			var y = e.clientY;
+			var list = groups();
+			var at = list.indexOf(drag.g);
+			for (var i = 0; i < list.length; i++) {
+				if (i === at) { continue; }
+				var row = list[i].querySelector('tr').getBoundingClientRect();
+				var mid = row.top + row.height / 2;
+				if (i < at && y < mid) { table.insertBefore(drag.g, list[i]); break; }
+				if (i > at && y > mid) {
+					// Moving down: pass every site whose main row's middle is above the pointer.
+					var last = i;
+					while (last + 1 < list.length) {
+						var r2 = list[last + 1].querySelector('tr').getBoundingClientRect();
+						if (y > r2.top + r2.height / 2) { last++; } else { break; }
+					}
+					table.insertBefore(drag.g, list[last].nextElementSibling);
+					break;
+				}
+			}
+			// Scroll when the pointer nears the top (under the sticky bar) or bottom of the window.
+			if (y < 110) { window.scrollBy(0, -14); } else if (y > window.innerHeight - 50) { window.scrollBy(0, 14); }
+		});
+		var endDrag = function (e) {
+			if (!drag || e.pointerId !== drag.id) { return; }
+			drag.g.classList.remove('dragging');
+			body.classList.remove('row-drag');
+			drag = null;
+			queueSave();
+		};
+		table.addEventListener('pointerup', endDrag);
+		table.addEventListener('pointercancel', endDrag);
+
+		// Show: your order, by name, or needs attention first (then your order).
+		var show = function (mode) {
+			var byId = {};
+			groups().forEach(function (g) { byId[g.getAttribute('data-id')] = g; });
+			var list = saved.map(function (id) { return byId[id]; }).filter(Boolean);
+			groups().forEach(function (g) { if (list.indexOf(g) < 0) { list.push(g); } });
+			var pos = list.slice();
+			if (mode === 'name') {
+				list.sort(function (a, b) { return a.getAttribute('data-name').localeCompare(b.getAttribute('data-name'), undefined, { numeric: true, sensitivity: 'base' }); });
+			} else if (mode === 'attention') {
+				list.sort(function (a, b) { return (+a.getAttribute('data-attn') - +b.getAttribute('data-attn')) || (pos.indexOf(a) - pos.indexOf(b)); });
+			}
+			list.forEach(function (g) { table.appendChild(g); });
+			table.classList.toggle('sorted', mode !== 'custom');
+		};
+		if (sortSel) {
+			var mode = 'custom';
+			try { mode = localStorage.getItem('cpm-site-sort') || 'custom'; } catch (e) {}
+			if (['custom', 'name', 'attention'].indexOf(mode) < 0) { mode = 'custom'; }
+			sortSel.value = mode;
+			if (mode !== 'custom') { show(mode); }
+			sortSel.addEventListener('change', function () {
+				show(sortSel.value);
+				try { localStorage.setItem('cpm-site-sort', sortSel.value); } catch (e) {}
+			});
+		}
+	}
 
 	// Convert / Update: run without leaving the page and show each step as it happens,
 	// both the manager's and (agent 1.2.0+) the site's own.

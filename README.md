@@ -15,6 +15,12 @@ It has two parts:
 
 The manager always starts the conversation, so it can sit on a home or office network that the sites can't reach.
 
+## Arranging the site list
+
+Sites appear in the order you set. Drag a site by the grip (the dots left of its name), or click the small arrows above and below the grip, or focus the grip and use the up and down arrow keys. The order is saved in the manager's storage, so it's the same in every browser and for the scheduled check. Until you move a site, the list is by name; after that, new sites go to the bottom.
+
+**Show** at the top of the list changes only what you see, not the saved order: in your order, by name, or needs attention first (sites that are broken or unreachable, then unprotected sites or sites with alerts, then sites with updates waiting, each group in your order). Each browser remembers its choice.
+
 ## What a conversion does
 
 1. The manager loads the site's home page and login page to see whether the site works before anything changes.
@@ -117,6 +123,26 @@ Possible additions, not built yet: phone push or SMTP email alerts (work from ei
 
 To change the password or storage later, rename `config.php` and open the manager again. Stored data is kept, and setup can copy file data into a database.
 
+## Running in Docker
+
+The manager also comes as a Docker image: PHP 8.3 with Apache and every extension it needs, the scheduled check built in, and settings kept in a volume.
+
+```
+docker compose up -d
+```
+
+with the `docker-compose.yml` from this repository (it's short; copy it anywhere). Then open http://localhost:8080/ and run setup. Keep the **Data folder** setup suggests (`/var/www/html/data`): that's the volume, and setup's `config.php` goes into it too. SQLite or Files storage needs nothing else; for MariaDB/MySQL, point setup at your database server.
+
+* **Updating:** `docker compose pull`, then `docker compose up -d`. The menu still says when a new release is out, but the **Update** button is replaced by a note, since files changed inside a container are lost when it's recreated. Your settings and sites stay in the volume.
+* **Scheduled check:** runs every 15 minutes inside the container (`CPM_CHECK_MINUTES` in the compose file; `0` turns it off). Its alerts show on the page and in `docker compose logs`. Email alerts (`alert_email`) don't work in the container yet: PHP's mail() has no mail program to hand messages to there.
+* **Who can reach it:** the compose file publishes port 8080 to this computer only. To use it from other computers on your network, change `"127.0.0.1:8080:80"` to `"8080:80"`. On a public server, put an HTTPS reverse proxy (Caddy, Traefik, nginx) in front, set `CPM_BEHIND_PROXY` to `"1"`, and don't publish the port to the internet: this page holds the keys to every site.
+* **Editing `config.php`:** it's in the volume. Copy it out with `docker compose cp manager:/var/www/html/data/config.php .`, edit it, and copy it back with `docker compose cp config.php manager:/var/www/html/data/config.php`.
+* **Inside the image:** the manager's files belong to root and only the data folder is writable by the web server. `apache2` serves it as `www-data`.
+
+**What's in the image.** Each image is built from a signed release: the build downloads `classicpressmanager-X.zip` and its `.sig` from this repository's release page and stops unless the signature matches `lib/release-key.php`, the same check the manager makes before updating itself. Images are published to `ghcr.io/dannycarlton/classicpressmanager` for each release (tags `X.Y.Z` and `latest`), for Intel/AMD and ARM (Raspberry Pi 4/5, Apple silicon) computers.
+
+To build it yourself instead: `docker build -t classicpressmanager .` (the release matching `CPM_VERSION`), `--build-arg CPM_VERSION=1.3.2` for another release, or `--build-arg CPM_VERSION=local` to use this folder's files as they are (unsigned; for testing). Releases before 1.3.2 can't be built into an image.
+
 ## Add a site
 
 1. In the manager, click **Download agent plugin**.
@@ -155,6 +181,7 @@ For each release:
 1. Set the version in `lib/functions.php` (`CPM_VERSION`), and if the agent changed, in the agent (`CPGA_Core::VERSION`, the plugin header, `readme.txt`). Commit.
 2. `php tools/release.php build` writes `dist/classicpressmanager-X.zip` and `.zip.sig`.
 3. On GitHub, create a release tagged `vX` and attach both files (the build prints the `gh release create` command).
+4. Publishing the release starts the **Docker image** workflow (`.github/workflows/docker.yml`), which builds the image from the signed zip and pushes it to `ghcr.io`. The first time, make the package public: on GitHub, **Your profile > Packages > classicpressmanager > Package settings > Change visibility > Public**. To rebuild an image: **Actions > Docker image > Run workflow**.
 
 `php tools/release.php verify dist/classicpressmanager-X.zip` checks a zip against the committed public key.
 

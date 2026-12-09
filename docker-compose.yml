@@ -1,0 +1,31 @@
+# ClassicPress Manager with Docker Compose.
+#
+#   docker compose up -d                      start it, then open http://localhost:8080/ and run setup
+#   docker compose pull && docker compose up -d   update to the newest release
+#   docker compose logs -f                    see the scheduled check's alerts
+#
+# Settings, sites and the log live in the cpm-data volume, which survives updates.
+# See README, "Running in Docker".
+
+services:
+  manager:
+    image: ghcr.io/dannycarlton/classicpressmanager:latest
+    # To build the image from this folder instead (for example to test unreleased code):
+    # build:
+    #   context: .
+    #   args:
+    #     CPM_VERSION: local
+    restart: unless-stopped
+    ports:
+      # Only this computer can open it. To reach it from other computers on your network,
+      # change this to "8080:80". On a public server, put an HTTPS reverse proxy in front
+      # (and set CPM_BEHIND_PROXY to "1") rather than opening the port to the internet.
+      - "127.0.0.1:8080:80"
+    volumes:
+      - cpm-data:/var/www/html/data
+    environment:
+      CPM_CHECK_MINUTES: "15"
+      CPM_BEHIND_PROXY: "0"
+
+volumes:
+  cpm-data:

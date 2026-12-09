@@ -1,0 +1,14 @@
+# Never sent to a Docker build: settings, stored data, keys, git, build output.
+.git
+.github
+config.php
+___config.php
+data/*
+!data/.htaccess
+!data/index.php
+dist
+*.key
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+ClassicPressManager-test

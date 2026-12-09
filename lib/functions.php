@@ -8,7 +8,7 @@
  * @link    https://github.com/DannyCarlton/ClassicPressManager
  */
 
-define( 'CPM_VERSION', '1.3.1' );
+define( 'CPM_VERSION', '1.3.2' );
 define( 'CPM_ROOT', dirname( __DIR__ ) );
 define( 'DAY_SECONDS_CPM', 86400 );
 
@@ -75,8 +75,47 @@ function cpm_store() {
  * Sites and log (wrappers around the chosen storage)
  * -------------------------------------------------------------------- */
 
+/** Every site, in the order set on the page (sites not placed yet follow, by name). */
 function cpm_sites() {
-	return cpm_store()->sites();
+	return cpm_order_sites( cpm_store()->sites() );
+}
+
+/** Put sites (id => site, by name) in the saved order. */
+function cpm_order_sites( array $sites ) {
+	$order = cpm_store()->get( 'site_order', array() );
+	if ( ! is_array( $order ) || ! $order ) {
+		return $sites;
+	}
+	$out = array();
+	foreach ( $order as $sid ) {
+		if ( is_string( $sid ) && isset( $sites[ $sid ] ) ) {
+			$out[ $sid ] = $sites[ $sid ];
+			unset( $sites[ $sid ] );
+		}
+	}
+	return $out + $sites;
+}
+
+/**
+ * Save the order of the sites. Unknown ids are dropped; sites the list leaves out keep
+ * their places after the ones it names. Returns the saved order.
+ */
+function cpm_save_site_order( array $ids ) {
+	$sites = cpm_store()->sites();
+	$order = array();
+	foreach ( $ids as $sid ) {
+		$sid = (string) $sid;
+		if ( isset( $sites[ $sid ] ) && ! in_array( $sid, $order, true ) ) {
+			$order[] = $sid;
+		}
+	}
+	foreach ( array_keys( cpm_order_sites( $sites ) ) as $sid ) {
+		if ( ! in_array( (string) $sid, $order, true ) ) {
+			$order[] = (string) $sid;
+		}
+	}
+	cpm_store()->set( 'site_order', $order );
+	return $order;
 }
 
 function cpm_save_site( $id, array $site ) {
