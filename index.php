@@ -446,6 +446,32 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'plugins updated.' ), $log );
 				break;
 
+			case 'themes':
+				if ( ! $site ) {
+					throw new RuntimeException( 'Unknown site.' );
+				}
+				if ( ! cpm_agent_has_themes( $site ) ) {
+					throw new RuntimeException( cpm_agent_needs( 'theme' ) );
+				}
+				$report = cpm_themes_refresh( $id );
+				$counts = cpm_ext_counts( $report, 'theme' );
+				cpm_flash( 'good', $label . ': ' . count( $report['themes'] ) . ' themes; ' . $counts['ready'] . ' update' . ( 1 === $counts['ready'] ? '' : 's' ) . ' ready' . ( $counts['held'] ? ', ' . $counts['held'] . ' held back' : '' ) . '.' );
+				break;
+
+			case 'theme_update':
+				$log  = cpm_theme_update( $id, isset( $_POST['theme'] ) ? (string) $_POST['theme'] : '' );
+				$job  = cpm_job( $id );
+				$last = $job ? end( $job['lines'] ) : null;
+				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'theme updated.' ), $log );
+				break;
+
+			case 'theme_update_all':
+				$log  = cpm_theme_update_all( $id );
+				$job  = cpm_job( $id );
+				$last = $job ? end( $job['lines'] ) : null;
+				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'themes updated.' ), $log );
+				break;
+
 			case 'trust_cert':
 				cpm_trust_cert( $id );
 				cpm_refresh( $id );
@@ -469,7 +495,7 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 	}
 	if ( $ajax ) {
 		header( 'Content-Type: application/json; charset=utf-8' );
-		echo json_encode( array( 'done' => true, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'agent_update' ), true ) ? cpm_job_report( $id ) : null ) );
+		echo json_encode( array( 'done' => true, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'theme_update', 'theme_update_all', 'agent_update' ), true ) ? cpm_job_report( $id ) : null ) );
 		exit;
 	}
 	cpm_redirect();
@@ -905,6 +931,99 @@ ob_start();
 						<?php endif; ?>
 					</<?php echo $pl_fold ? 'details' : 'div'; ?>>
 				<?php endif; ?>
+				<?php if ( $st ) :
+					$th       = isset( $s['themes'] ) ? $s['themes'] : null;
+					$th_ok    = cpm_agent_has_themes( $s );
+					$th_count = $th ? cpm_ext_counts( $th, 'theme' ) : null;
+					$th_rows  = $th ? $th['themes'] : array();
+					$th_name  = '';
+					// The active theme first, then its parent, then the rest by name.
+					usort( $th_rows, function ( $a, $b ) {
+						$ra = $a['active'] ? 0 : ( $a['parent_of_active'] ? 1 : 2 );
+						$rb = $b['active'] ? 0 : ( $b['parent_of_active'] ? 1 : 2 );
+						return $ra !== $rb ? $ra - $rb : strnatcasecmp( $a['name'], $b['name'] );
+					} );
+					foreach ( $th_rows as $tr ) {
+						if ( $tr['active'] ) {
+							$th_name = $tr['name'];
+						}
+					}
+					$th_fold = $th_ok && $th_rows;
+					?>
+					<<?php echo $th_fold ? 'details' : 'div'; ?> class="plugbox"<?php echo $th_fold ? ' data-fold="themes-' . h( $id ) . '"' : ''; ?>>
+						<<?php echo $th_fold ? 'summary' : 'div'; ?> class="plughead"<?php echo $th_fold ? ' title="Show or hide the list"' : ''; ?>>
+							<b>Themes</b>
+							<span class="muted small"><?php
+							if ( ! $th_ok ) {
+								echo h( cpm_agent_needs( 'theme' ) );
+							} elseif ( ! $th ) {
+								echo 'Not checked yet.';
+							} else {
+								echo h( count( $th['themes'] ) . ' installed' . ( '' !== $th_name ? ' · active: ' . $th_name : '' ) . ' · ' . ( $th_count['ready'] ? $th_count['ready'] . ' update' . ( 1 === $th_count['ready'] ? '' : 's' ) . ' ready' : 'nothing to update' ) . ( $th_count['held'] ? ' · ' . $th_count['held'] . ' held back' : '' ) . ' · checked ' . cpm_when( $th['checked'] ) );
+							}
+							?></span>
+							<?php if ( $th_ok ) : ?>
+								<form method="post" class="inline plugcheck">
+									<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+									<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+									<button class="btn small" name="action" value="themes">Check theme updates</button>
+								</form>
+								<?php if ( $th && $th_count['ready'] >= 2 ) : ?>
+									<form method="post" class="inline js-job" data-action="theme_update_all" data-title="<?php echo h( 'Updating ' . $th_count['ready'] . ' themes on ' . $s['label'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Update all ' . $th_count['ready'] . ' themes on ' . $s['label'] . "?\n\nThey are updated one at a time (parent themes before child themes), each backed up first and followed by a check that the site still loads. If one breaks the site, or turns the theme in use into a block theme, its old version goes back and the rest are left alone." ) ); ?>);">
+										<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+										<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+										<button class="btn small primary" name="action" value="theme_update_all">Update all (<?php echo (int) $th_count['ready']; ?>)</button>
+									</form>
+								<?php endif; ?>
+							<?php endif; ?>
+						</<?php echo $th_fold ? 'summary' : 'div'; ?>>
+						<?php if ( $th_fold ) : ?>
+							<table class="plugtable">
+								<?php foreach ( $th_rows as $tr ) :
+									$u    = $tr['update'];
+									$used = $tr['active'] || $tr['parent_of_active'];
+									?>
+									<tr class="<?php echo $used ? '' : 'theme-idle'; ?>">
+										<td>
+											<b><?php echo h( $tr['name'] ); ?></b>
+											<?php if ( $tr['active'] ) : ?><span class="tag good">Active</span><?php endif; ?>
+											<?php if ( $tr['parent_of_active'] ) : ?><span class="tag" title="The active theme is a child of this theme, so the site uses this theme's files too.">Parent of the active theme</span><?php endif; ?>
+											<?php if ( $tr['parent'] ) : ?><span class="tag" title="<?php echo h( 'Child theme: it uses ' . $tr['parent_name'] . ' for anything it doesn\'t override.' ); ?>">Child of <?php echo h( $tr['parent_name'] ); ?></span><?php endif; ?>
+											<?php if ( $tr['block'] ) : ?><span class="tag bad" title="Built from HTML templates with no index.php. ClassicPress can't display it: the front end comes out blank.">Block theme</span><?php endif; ?>
+											<?php if ( ! empty( $tr['error'] ) ) : ?><span class="tag" title="<?php echo h( 'WordPress reports: ' . $tr['error'] . ' WordPress doesn\'t check broken themes for updates.' ); ?>">WordPress calls it broken</span><?php endif; ?>
+											<?php if ( ! $used ) : ?><span class="muted small">(not in use)</span><?php endif; ?>
+										</td>
+										<td class="nowrap"><?php echo h( $u ? $tr['version'] . ' → ' . $u['version'] : $tr['version'] ); ?></td>
+										<td class="small">
+											<?php if ( $u && $u['ok'] ) : ?>
+												<span class="muted"><?php echo h( 'Needs WordPress ' . ( $u['requires'] ? $u['requires'] : '(not stated)' ) . ( $u['requires_php'] ? ' and PHP ' . $u['requires_php'] : '' ) . '; fits this site.' ); ?></span>
+											<?php elseif ( $u ) : ?>
+												<span class="bad">Held back:</span> <?php echo h( $u['why'] ); ?>
+											<?php elseif ( ! empty( $tr['error'] ) || $tr['too_new'] ) : ?>
+												<span class="warn"><?php echo h( trim(
+													( ! empty( $tr['error'] ) ? 'Not checked for updates: WordPress skips themes it calls broken.' : 'Up to date.' )
+													. ( $tr['too_new'] ? ' This version asks for WordPress ' . $tr['requires'] . '; ClassicPress reports ' . $th['wp_version'] . '.' : '' )
+												) ); ?></span>
+											<?php else : ?>
+												<span class="muted">Up to date.</span>
+											<?php endif; ?>
+										</td>
+										<td class="right">
+											<?php if ( $u && $u['ok'] ) : ?>
+												<form method="post" class="js-job" data-action="theme_update" data-title="<?php echo h( 'Updating ' . $tr['name'] . ' on ' . $s['label'] . ' (' . $tr['version'] . ' → ' . $u['version'] . ')' ); ?>">
+													<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+													<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+													<input type="hidden" name="theme" value="<?php echo h( $tr['stylesheet'] ); ?>">
+													<button class="btn small primary" name="action" value="theme_update">Update</button>
+												</form>
+											<?php endif; ?>
+										</td>
+									</tr>
+								<?php endforeach; ?>
+							</table>
+						<?php endif; ?>
+					</<?php echo $th_fold ? 'details' : 'div'; ?>>
+				<?php endif; ?>
 				<?php if ( ! empty( $notes['Alerts'] ) ) : ?>
 					<div class="alerts">
 						<?php foreach ( $notes['Alerts'] as $a ) : ?><div><?php echo h( $a ); ?></div><?php endforeach; ?>
@@ -1160,6 +1279,10 @@ summary.plughead:focus-visible{outline:2px solid var(--cp-aqua);outline-offset:2
 .sites .details-row .plugtable{width:100%;border-collapse:collapse;margin-top:6px}
 .sites .details-row .plugtable td{padding:6px 8px;border-top:1px solid var(--line);border-bottom:0;vertical-align:middle}
 .plugtable td.right{text-align:right}
+.tag{display:inline-block;margin-left:6px;padding:0 8px;border-radius:99px;font-size:11px;font-weight:500;line-height:18px;color:var(--cp-violet-2);background:#efe9f4;border:1px solid #ddd2e6;white-space:nowrap}
+.tag.good{color:#fff;background:var(--good);border-color:var(--good)}
+.tag.bad{color:#fff;background:var(--bad);border-color:var(--bad)}
+.plugtable tr.theme-idle td{opacity:.8}
 .plugtable form{margin:0}
 .nowrap{white-space:nowrap}
 

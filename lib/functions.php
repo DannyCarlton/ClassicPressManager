@@ -642,32 +642,99 @@ function cpm_job_report( $id ) {
 }
 
 /* ----------------------------------------------------------------------
- * Plugins: list available updates and update one plugin at a time
- * (agent 1.2.0 and later)
+ * Plugins and themes: list available updates and update one at a time.
+ * Both go through the same code; cpm_ext_types() holds what differs.
+ * Plugins need agent 1.2.0 or later; themes need an agent that lists
+ * 'themes' among its features.
  * -------------------------------------------------------------------- */
+
+/** What differs between updating plugins and updating themes. */
+function cpm_ext_types() {
+	return array(
+		'plugin' => array(
+			'list'    => 'plugins',        // agent action for the list, key of the list in its report, key on the site record
+			'key'     => 'file',           // what names one item in the list (plugin-folder/plugin-file.php)
+			'param'   => 'plugin',         // the agent's parameter for that name
+			'update'  => 'plugin_update',
+			'restore' => 'plugin_restore',
+			'one'     => 'plugin',
+			'many'    => 'plugins',
+			'backups' => 'wp-content/cpga-data/plugin-backups',
+		),
+		'theme'  => array(
+			'list'    => 'themes',
+			'key'     => 'stylesheet',     // the theme's folder name
+			'param'   => 'theme',
+			'update'  => 'theme_update',
+			'restore' => 'theme_restore',
+			'one'     => 'theme',
+			'many'    => 'themes',
+			'backups' => 'wp-content/cpga-data/theme-backups',
+		),
+	);
+}
+
+function cpm_ext_type( $type ) {
+	$all = cpm_ext_types();
+	if ( ! isset( $all[ $type ] ) ) {
+		throw new RuntimeException( 'Unknown kind of update: ' . $type );
+	}
+	return $all[ $type ];
+}
 
 function cpm_agent_has_plugins( array $site ) {
 	return isset( $site['status']['agent'] ) && version_compare( (string) $site['status']['agent'], '1.2.0', '>=' );
 }
 
-/** Ask the site for its plugins and available updates, and keep the answer on the site record. */
-function cpm_plugins_refresh( $id ) {
-	$sites        = cpm_sites();
-	$report       = cpm_call( $sites[ $id ], 'plugins', array( 'refresh' => true ), 180 )['result'];
-	$s            = cpm_sites()[ $id ];
-	$s['plugins'] = $report;
+/** Theme updates came after agent 1.2.0 was numbered, so the agent says it can do them. */
+function cpm_agent_has_themes( array $site ) {
+	return ! empty( $site['status']['features'] ) && in_array( 'themes', (array) $site['status']['features'], true );
+}
+
+function cpm_agent_can( array $site, $type ) {
+	return 'theme' === $type ? cpm_agent_has_themes( $site ) : cpm_agent_has_plugins( $site );
+}
+
+/** Why a site's agent can't do this kind of update. */
+function cpm_agent_needs( $type ) {
+	return 'theme' === $type
+		? 'Updating themes from here needs the current agent on the site. Update the agent first (button under the site\'s name).'
+		: 'Updating plugins from here needs agent 1.2.0 or later on the site.';
+}
+
+/** Ask the site for its plugins or themes and available updates, and keep the answer on the site record. */
+function cpm_ext_refresh( $id, $type ) {
+	$t              = cpm_ext_type( $type );
+	$sites          = cpm_sites();
+	$report         = cpm_call( $sites[ $id ], $t['list'], array( 'refresh' => true ), 180 )['result'];
+	$s              = cpm_sites()[ $id ];
+	$s[ $t['list'] ] = $report;
 	cpm_save_site( $id, $s );
 	return $report;
 }
 
-function cpm_plugin_counts( array $report ) {
+function cpm_plugins_refresh( $id ) {
+	return cpm_ext_refresh( $id, 'plugin' );
+}
+
+function cpm_themes_refresh( $id ) {
+	return cpm_ext_refresh( $id, 'theme' );
+}
+
+/** How many updates in a plugin or theme report are ready, and how many are held back. */
+function cpm_ext_counts( array $report, $type = 'plugin' ) {
+	$t = cpm_ext_type( $type );
 	$c = array( 'ready' => 0, 'held' => 0 );
-	foreach ( $report['plugins'] as $p ) {
+	foreach ( (array) $report[ $t['list'] ] as $p ) {
 		if ( ! empty( $p['update'] ) ) {
 			$c[ $p['update']['ok'] ? 'ready' : 'held' ]++;
 		}
 	}
 	return $c;
+}
+
+function cpm_plugin_counts( array $report ) {
+	return cpm_ext_counts( $report, 'plugin' );
 }
 
 /** What's wrong with a site's home page (server error, PHP error), or null when it loads. */
@@ -683,55 +750,62 @@ function cpm_site_problem( array $site ) {
 	if ( preg_match( '~There has been a critical error|<b>(Fatal|Parse) error</b>|PHP Fatal error~i', $r['body'] ) ) {
 		return 'the home page shows a PHP error';
 	}
+	// A block theme on ClassicPress (or a theme that dies quietly) gives an empty page.
+	$text = preg_replace( '~<(script|style)\b.*?</\1>~is', '', $r['body'] );
+	if ( '' === trim( strip_tags( null === $text ? $r['body'] : $text ) ) ) {
+		return 'the home page came back blank';
+	}
 	return null;
 }
 
 /**
- * Update one plugin on a site. The agent backs the plugin up and runs WordPress's
+ * Update one plugin or theme on a site. The agent backs it up and runs WordPress's
  * own updater; then the manager loads the home page and puts the old version back
  * if the site broke or stopped answering. Each step goes to the job record, so the
  * page shows it live. Returns the step log.
  *
+ * $type is 'plugin' or 'theme'; $key is the plugin's file or the theme's folder name.
  * As part of "Update all" ($batch_token set), the update joins that job: no job of its
  * own, no list refresh, and its steps go to $batch_log.
  */
-function cpm_plugin_update( $id, $file, $batch_token = null, &$batch_log = null ) {
+function cpm_ext_update( $id, $type, $key, $batch_token = null, &$batch_log = null ) {
+	$t     = cpm_ext_type( $type );
 	$sites = cpm_sites();
 	$site  = $sites[ $id ];
 	$log   = array();
-	$name  = $file;
+	$name  = $key;
 	$from  = '';
-	if ( ! empty( $site['plugins']['plugins'] ) ) {
-		foreach ( $site['plugins']['plugins'] as $p ) {
-			if ( $p['file'] === $file ) {
+	if ( ! empty( $site[ $t['list'] ][ $t['list'] ] ) ) {
+		foreach ( $site[ $t['list'] ][ $t['list'] ] as $p ) {
+			if ( $p[ $t['key'] ] === $key ) {
 				$name = $p['name'];
 				$from = empty( $p['update'] ) ? '' : ' from ' . $p['version'] . ' to ' . $p['update']['version'];
 			}
 		}
 	}
-	$token   = $batch_token ? $batch_token : cpm_job_start( $id, 'plugin' );
+	$token   = $batch_token ? $batch_token : cpm_job_start( $id, $type );
 	$say     = function ( $text ) use ( $id, &$log ) {
 		$log[] = $text;
 		cpm_job_note( $id, $text );
 	};
-	$restore = function () use ( $site, $file, $say ) {
+	$restore = function () use ( $site, $key, $t, $say ) {
 		try {
-			$res = cpm_call( $site, 'plugin_restore', array( 'plugin' => $file ), 300 )['result'];
+			$res = cpm_call( $site, $t['restore'], array( $t['param'] => $key ), 300 )['result'];
 			$say( 'Put ' . $res['name'] . ' ' . $res['version'] . ' back from the backup' . ( $res['reactivated'] ? ' and turned it back on' : '' ) . '.' );
 			$bad = cpm_site_problem( $site );
 			$say( $bad ? 'The site still has a problem: ' . $bad . '.' : 'The site loads normally again.' );
 		} catch ( Exception $e ) {
-			$say( 'Could not put the old version back (' . $e->getMessage() . '). It is in wp-content/cpga-data/plugin-backups on the site.' );
+			$say( 'Could not put the old version back (' . $e->getMessage() . '). It is in ' . $t['backups'] . ' on the site.' );
 		}
 	};
 
 	try {
-		if ( ! cpm_agent_has_plugins( $site ) ) {
-			throw new RuntimeException( 'Updating plugins from here needs agent 1.2.0 or later on the site.' );
+		if ( ! cpm_agent_can( $site, $type ) ) {
+			throw new RuntimeException( cpm_agent_needs( $type ) );
 		}
 		cpm_job_note( $id, 'Asking the site to update ' . $name . $from . '.', true );
 		try {
-			$out = cpm_call( $site, 'plugin_update', array( 'plugin' => $file, 'job' => $token ), 600 );
+			$out = cpm_call( $site, $t['update'], array( $t['param'] => $key, 'job' => $token ), 600 );
 		} catch ( CPM_Agent_Error $e ) {
 			throw $e; // the agent stopped cleanly and said why (it puts the old version back itself)
 		} catch ( CPM_Cert_Error $e ) {
@@ -760,11 +834,11 @@ function cpm_plugin_update( $id, $file, $batch_token = null, &$batch_log = null 
 			$batch_log = $log;
 			return $log;
 		}
-		cpm_job_note( $id, 'Refreshing the plugin list.' );
+		cpm_job_note( $id, 'Refreshing the ' . $t['one'] . ' list.' );
 		try {
-			cpm_plugins_refresh( $id );
+			cpm_ext_refresh( $id, $type );
 		} catch ( Exception $e ) {
-			$say( 'Could not refresh the plugin list: ' . $e->getMessage() );
+			$say( 'Could not refresh the ' . $t['one'] . ' list: ' . $e->getMessage() );
 		}
 		foreach ( $log as $line ) {
 			cpm_log( $site['label'] . ': ' . $line );
@@ -783,33 +857,53 @@ function cpm_plugin_update( $id, $file, $batch_token = null, &$batch_log = null 
 	}
 }
 
+function cpm_plugin_update( $id, $file, $batch_token = null, &$batch_log = null ) {
+	return cpm_ext_update( $id, 'plugin', $file, $batch_token, $batch_log );
+}
+
+function cpm_theme_update( $id, $stylesheet, $batch_token = null, &$batch_log = null ) {
+	return cpm_ext_update( $id, 'theme', $stylesheet, $batch_token, $batch_log );
+}
+
 /**
- * Update every plugin whose update fits the site, one at a time, with the same
- * backup and home-page check as a single update. A plugin whose update fails cleanly
+ * Update every plugin (or theme) whose update fits the site, one at a time, with the
+ * same backup and home-page check as a single update. One whose update fails cleanly
  * (the agent put the old version back) is skipped and the rest go on; if an update
  * breaks the site or cuts it off, the old version goes back and nothing more is updated.
- * Returns the step log; throws when the run had to stop or any plugin failed.
+ * Parent themes go before child themes. Returns the step log; throws when the run had
+ * to stop or any update failed.
  */
-function cpm_plugin_update_all( $id ) {
+function cpm_ext_update_all( $id, $type ) {
+	$t     = cpm_ext_type( $type );
 	$sites = cpm_sites();
 	$site  = $sites[ $id ];
-	$token = cpm_job_start( $id, 'plugin' );
+	$token = cpm_job_start( $id, $type );
 	$log   = array();
 	$done  = array();
 	$fail  = array();
 	try {
-		if ( ! cpm_agent_has_plugins( $site ) ) {
-			throw new RuntimeException( 'Updating plugins from here needs agent 1.2.0 or later on the site.' );
+		if ( ! cpm_agent_can( $site, $type ) ) {
+			throw new RuntimeException( cpm_agent_needs( $type ) );
 		}
-		cpm_job_note( $id, 'Asking the site which plugin updates are available.' );
-		$report = cpm_plugins_refresh( $id );
+		cpm_job_note( $id, 'Asking the site which ' . $t['one'] . ' updates are available.' );
+		$report = cpm_ext_refresh( $id, $type );
 		$todo   = array();
-		foreach ( $report['plugins'] as $p ) {
+		foreach ( $report[ $t['list'] ] as $p ) {
 			if ( ! empty( $p['update']['ok'] ) ) {
 				$todo[] = $p;
 			}
 		}
-		$held = cpm_plugin_counts( $report )['held'];
+		if ( 'theme' === $type ) {
+			// Stable sort: themes without a parent first, otherwise the order WordPress listed them.
+			$order = array_flip( array_keys( $todo ) );
+			uksort( $todo, function ( $a, $b ) use ( $todo, $order ) {
+				$pa = empty( $todo[ $a ]['parent'] ) ? 0 : 1;
+				$pb = empty( $todo[ $b ]['parent'] ) ? 0 : 1;
+				return $pa !== $pb ? $pa - $pb : $order[ $a ] - $order[ $b ];
+			} );
+			$todo = array_values( $todo );
+		}
+		$held = cpm_ext_counts( $report, $type )['held'];
 		if ( ! $todo ) {
 			cpm_job_finish( $id, true, 'Nothing to update' . ( $held ? ' (' . $held . ' held back because they don\'t fit this site)' : '' ) . '.', $log );
 			return $log;
@@ -817,10 +911,10 @@ function cpm_plugin_update_all( $id ) {
 		$n = count( $todo );
 		cpm_job_note( $id, $n . ' update' . ( 1 === $n ? '' : 's' ) . ' to install, one at a time' . ( $held ? '; ' . $held . ' held back because they don\'t fit this site' : '' ) . '.' );
 		foreach ( $todo as $i => $p ) {
-			cpm_job_note( $id, 'Plugin ' . ( $i + 1 ) . ' of ' . $n . ': ' . $p['name'] . ' ' . $p['version'] . ' → ' . $p['update']['version'] . '.' );
+			cpm_job_note( $id, ucfirst( $t['one'] ) . ' ' . ( $i + 1 ) . ' of ' . $n . ': ' . $p['name'] . ' ' . $p['version'] . ' → ' . $p['update']['version'] . '.' );
 			$one = array();
 			try {
-				cpm_plugin_update( $id, $p['file'], $token, $one );
+				cpm_ext_update( $id, $type, $p[ $t['key'] ], $token, $one );
 				$done[] = $p['name'] . ' ' . $p['update']['version'];
 			} catch ( CPM_Agent_Error $e ) {
 				// The agent stopped cleanly and put the old version back itself; go on with the rest.
@@ -829,32 +923,40 @@ function cpm_plugin_update_all( $id ) {
 			}
 			$log = array_merge( $log, array( '-- ' . $p['name'] . ' --' ), $one );
 		}
-		cpm_job_note( $id, 'Refreshing the plugin list.' );
+		cpm_job_note( $id, 'Refreshing the ' . $t['one'] . ' list.' );
 		try {
-			cpm_plugins_refresh( $id );
+			cpm_ext_refresh( $id, $type );
 		} catch ( Exception $e ) {
-			cpm_job_note( $id, 'Could not refresh the plugin list: ' . $e->getMessage() );
+			cpm_job_note( $id, 'Could not refresh the ' . $t['one'] . ' list: ' . $e->getMessage() );
 		}
 		if ( $fail ) {
-			throw new RuntimeException( 'Updated ' . count( $done ) . ' of ' . $n . ' plugins. Not updated (old version kept): ' . implode( '; ', $fail ) );
+			throw new RuntimeException( 'Updated ' . count( $done ) . ' of ' . $n . ' ' . $t['many'] . '. Not updated (old version kept): ' . implode( '; ', $fail ) );
 		}
-		cpm_job_finish( $id, true, 'Done: updated ' . $n . ' plugin' . ( 1 === $n ? '' : 's' ) . ', and the site loads normally.', $log );
+		cpm_job_finish( $id, true, 'Done: updated ' . $n . ' ' . ( 1 === $n ? $t['one'] : $t['many'] ) . ', and the site loads normally.', $log );
 		return $log;
 	} catch ( Exception $e ) {
 		if ( $e instanceof CPM_Site_Broken || $e instanceof CPM_Cert_Error ) {
-			$msg = 'Stopped after ' . count( $done ) . ' update' . ( 1 === count( $done ) ? '' : 's' ) . ': ' . $e->getMessage() . ' The remaining plugins were not touched.';
+			$msg = 'Stopped after ' . count( $done ) . ' update' . ( 1 === count( $done ) ? '' : 's' ) . ': ' . $e->getMessage() . ' The remaining ' . $t['many'] . ' were not touched.';
 			try {
-				cpm_plugins_refresh( $id );
+				cpm_ext_refresh( $id, $type );
 			} catch ( Exception $ignore ) {
 				// The list refreshes at the next check.
 			}
 		} else {
 			$msg = ( $fail ? '' : 'Stopped: ' ) . $e->getMessage();
 		}
-		cpm_log( $site['label'] . ': update all plugins: ' . $msg );
+		cpm_log( $site['label'] . ': update all ' . $t['many'] . ': ' . $msg );
 		cpm_job_finish( $id, false, $msg, $log );
 		throw new RuntimeException( $msg );
 	}
+}
+
+function cpm_plugin_update_all( $id ) {
+	return cpm_ext_update_all( $id, 'plugin' );
+}
+
+function cpm_theme_update_all( $id ) {
+	return cpm_ext_update_all( $id, 'theme' );
 }
 
 /* ----------------------------------------------------------------------
