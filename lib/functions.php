@@ -1187,6 +1187,116 @@ function cpm_install( $id ) {
 }
 
 /* ----------------------------------------------------------------------
+ * Updating a site's agent from the manager's copy (agent/cp-guard-agent)
+ * -------------------------------------------------------------------- */
+
+/** The manager's copy of the agent: relative path => contents, sorted; hidden files skipped. */
+function cpm_agent_files() {
+	static $files = null;
+	if ( null === $files ) {
+		$dir   = str_replace( '\\', '/', CPM_ROOT . '/agent/cp-guard-agent' );
+		$files = array();
+		$it    = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ) );
+		foreach ( $it as $f ) {
+			$rel = str_replace( '\\', '/', substr( $f->getPathname(), strlen( $dir ) + 1 ) );
+			if ( $f->isFile() && ! preg_match( '~(^|/)\.~', $rel ) ) {
+				$files[ $rel ] = (string) file_get_contents( $f->getPathname() );
+			}
+		}
+		ksort( $files, SORT_STRING );
+	}
+	return $files;
+}
+
+/** Fingerprint of the manager's copy, made the same way the agent makes its own (agent_fingerprint()). */
+function cpm_agent_fingerprint() {
+	$all = '';
+	foreach ( cpm_agent_files() as $rel => $data ) {
+		$all .= $rel . "\n" . hash( 'sha256', $data ) . "\n";
+	}
+	return hash( 'sha256', $all );
+}
+
+/** The version in the manager's copy of the agent. */
+function cpm_agent_version() {
+	$files = cpm_agent_files();
+	$core  = isset( $files['includes/class-cpga-core.php'] ) ? $files['includes/class-cpga-core.php'] : '';
+	return preg_match( "/const\s+VERSION\s*=\s*'([^']+)'/", $core, $m ) ? $m[1] : '?';
+}
+
+/**
+ * 'current' (same files as the manager's copy), 'outdated' (can be updated from here),
+ * 'manual' (an agent too old to update itself), or null (not checked yet).
+ */
+function cpm_agent_state( array $site ) {
+	if ( empty( $site['status']['agent'] ) ) {
+		return null;
+	}
+	if ( empty( $site['status']['agent_files'] ) ) {
+		return 'manual';
+	}
+	return hash_equals( cpm_agent_fingerprint(), (string) $site['status']['agent_files'] ) ? 'current' : 'outdated';
+}
+
+/**
+ * Send the manager's copy of the agent to a site. The agent checks the files, backs
+ * itself up, swaps them in and asks the new code for its status, putting itself back
+ * if the new code fails. The manager then checks the site as usual. Returns the step log.
+ */
+function cpm_agent_update( $id ) {
+	$sites = cpm_sites();
+	$site  = $sites[ $id ];
+	$log   = array();
+	$token = cpm_job_start( $id, 'agent' );
+	$v     = cpm_agent_version();
+	try {
+		if ( 'manual' === cpm_agent_state( $site ) ) {
+			throw new RuntimeException( 'This site\'s agent (' . $site['status']['agent'] . ') can\'t update itself. Install agent ' . $v . ' by hand once (Agent plugin in the menu); after that it updates from here.' );
+		}
+		$files = array_map( 'base64_encode', cpm_agent_files() );
+		cpm_job_note( $id, 'Sending agent ' . $v . ' (' . count( $files ) . ' files) to the site.', true );
+		$out = cpm_call( $site, 'agent_update', array(
+			'files'    => $files,
+			'version'  => $v,
+			'self_url' => $site['worker'],
+			'job'      => $token,
+		), 300 );
+		$log = $out['log'];
+		$r   = $out['result'];
+		cpm_job_note( $id, ( $r['old'] === $r['new'] ? 'The site replaced its agent ' . $r['old'] . ' files with the newer ' . $r['new'] . ' files' : 'The site replaced agent ' . $r['old'] . ' with ' . $r['new'] ) . ' (backup: wp-content/cpga-data/agent-backups/' . $r['backup'] . ').' );
+		$undo = ' To go back, copy wp-content/cpga-data/agent-backups/' . $r['backup'] . ' into wp-content/plugins/cp-guard-agent on the site.';
+		if ( empty( $r['checked'] ) ) {
+			// The site couldn't reach itself, so the new code hasn't run yet: run its first step from here.
+			cpm_job_note( $id, 'Asking the new agent to refresh the guard plugin.' );
+			try {
+				cpm_call( $site, 'after_update', array(), 60 );
+			} catch ( Exception $e ) {
+				throw new RuntimeException( 'The new agent doesn\'t answer: ' . $e->getMessage() . $undo );
+			}
+		}
+		cpm_job_note( $id, 'Checking the site.' );
+		try {
+			cpm_refresh( $id );
+		} catch ( Exception $e ) {
+			throw new RuntimeException( 'The new agent doesn\'t answer the status check: ' . $e->getMessage() . $undo );
+		}
+		if ( 'current' !== cpm_agent_state( cpm_sites()[ $id ] ) ) {
+			cpm_job_note( $id, 'Note: the site\'s agent files still differ from the manager\'s copy. Click Check, and if it persists, update again.' );
+		}
+		foreach ( $log as $line ) {
+			cpm_log( $site['label'] . ': ' . $line );
+		}
+		cpm_job_finish( $id, true, 'Done: agent ' . $v . ' is installed and answering.', $log );
+		return $log;
+	} catch ( Exception $e ) {
+		$log = array_merge( $log, $e instanceof CPM_Agent_Error ? $e->agent_log : array() );
+		cpm_log( $site['label'] . ': agent update stopped: ' . $e->getMessage() );
+		cpm_job_finish( $id, false, 'Stopped: ' . preg_replace( '/^Agent: /', '', $e->getMessage() ), $log );
+		throw $e;
+	}
+}
+
+/* ----------------------------------------------------------------------
  * Agent plugin download
  * -------------------------------------------------------------------- */
 

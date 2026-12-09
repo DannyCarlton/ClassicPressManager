@@ -18,6 +18,7 @@ Once the site is added to ClassicPress Manager, the manager can:
 * lock the site: background updates off, dashboard file changes off, core files read-only, and a must-use plugin that refuses any core update package;
 * update plugins one at a time while the site stays locked, with a backup first and updates that need a newer WordPress held back;
 * unlock it for a few hours so you can update plugins and themes, after which it locks itself again;
+* update this agent itself, checking the new files first and putting the old agent back if the new one doesn't answer;
 * show a log of every blocked core-update attempt, including which plugin or theme made it;
 * block plugins the host keeps installing (such as imunify-security): they never load, and are moved into quarantine whenever they reappear.
 
@@ -38,6 +39,8 @@ Core updates only ever happen from ClassicPress Manager.
 == Changelog ==
 
 = 1.2.0 =
+* Updates itself from ClassicPress Manager: the new files are checked for PHP errors before anything changes, the current agent is backed up to wp-content/cpga-data/agent-backups (last 3 kept), and the new agent must answer a signed status request before the update counts; otherwise the old agent goes back at once. Agents before this version must be updated by hand once.
+* The Plugins screen explains why updates and the Add New Plugin button are hidden while the site is locked, and how to add a plugin anyway.
 * Plugin updates from ClassicPress Manager: lists available updates (holding back any that need a newer WordPress or PHP than the site has), backs up the plugin, updates it with WordPress's own updater while the site stays locked, and can put the backup back. Backups go in wp-content/cpga-data/plugin-backups (3 per plugin).
 * Reports each step of a ClassicPress install while it runs (download size, table-by-table backup, core swap), so ClassicPress Manager can show it live. Stored in wp-content/cpga-data/progress.php.
 

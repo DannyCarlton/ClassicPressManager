@@ -5,8 +5,8 @@
  * Used both by the plugin (inside WordPress/ClassicPress) and by worker.php
  * (which runs WITHOUT loading WordPress, so it still works while core files
  * are being swapped). Nothing in this file may call a WordPress function,
- * except plugins_report() and plugin_update(), which worker.php runs only after
- * loading WordPress.
+ * except plugins_report(), plugin_update(), themes_report() and theme_update(),
+ * which worker.php runs only after loading WordPress.
  *
  * @package   ClassicPressGuardAgent
  * @author    Carlton Web Development
@@ -250,12 +250,27 @@ class CPGA_Core {
 				return $this->plugin_update( isset( $params['plugin'] ) ? (string) $params['plugin'] : '', isset( $params['job'] ) ? (string) $params['job'] : '' );
 			case 'plugin_restore':
 				return $this->plugin_restore( isset( $params['plugin'] ) ? (string) $params['plugin'] : '' );
+			case 'themes':
+				return $this->themes_report( ! empty( $params['refresh'] ) );
+			case 'theme_update':
+				return $this->theme_update( isset( $params['theme'] ) ? (string) $params['theme'] : '', isset( $params['job'] ) ? (string) $params['job'] : '' );
+			case 'theme_restore':
+				return $this->theme_restore( isset( $params['theme'] ) ? (string) $params['theme'] : '' );
 			case 'lock':
 				return $this->lock();
 			case 'unlock':
 				return $this->unlock( isset( $params['hours'] ) ? (float) $params['hours'] : 4 );
 			case 'set_blocked':
 				return $this->set_blocked( isset( $params['slugs'] ) ? (array) $params['slugs'] : array() );
+			case 'agent_update':
+				return $this->agent_update(
+					isset( $params['files'] ) ? (array) $params['files'] : array(),
+					isset( $params['version'] ) ? (string) $params['version'] : '',
+					isset( $params['self_url'] ) ? (string) $params['self_url'] : '',
+					isset( $params['job'] ) ? (string) $params['job'] : ''
+				);
+			case 'after_update':
+				return $this->after_update();
 			default:
 				throw new RuntimeException( 'Unknown action: ' . $action );
 		}
@@ -398,20 +413,31 @@ class CPGA_Core {
 		if ( '' === $stylesheet ) {
 			return $out;
 		}
-		$dirs = array_unique( array_filter( array( $stylesheet, $template ) ) );
-		$has_php = false;
-		$has_html = false;
-		foreach ( $dirs as $d ) {
+		$paths = array();
+		foreach ( array_unique( array_filter( array( $stylesheet, $template ) ) ) as $d ) {
 			$path = $this->content . '/themes/' . basename( $d );
-			if ( ! is_dir( $path ) ) {
+			if ( is_dir( $path ) ) {
+				$paths[] = $path;
+			} else {
 				$out['missing'] = true;
-				continue;
 			}
+		}
+		$out['block'] = self::is_block_theme( $paths );
+		return $out;
+	}
+
+	/**
+	 * Whether a theme (its folder, plus its parent's folder for a child theme) is a
+	 * block theme: an HTML index template and no index.php anywhere in the pair.
+	 */
+	private static function is_block_theme( array $paths ) {
+		$has_php  = false;
+		$has_html = false;
+		foreach ( $paths as $path ) {
 			$has_php  = $has_php || is_file( $path . '/index.php' );
 			$has_html = $has_html || is_file( $path . '/templates/index.html' ) || is_file( $path . '/block-templates/index.html' );
 		}
-		$out['block'] = $has_html && ! $has_php;
-		return $out;
+		return $has_html && ! $has_php;
 	}
 
 	/** Things on the site that are known to replace core files, plus any other must-use plugins. */
@@ -451,6 +477,9 @@ class CPGA_Core {
 		$log = $this->guard_log_lines();
 		return array(
 			'agent'           => self::VERSION,
+			'agent_files'     => self::agent_fingerprint(),
+			// What this agent can do, so the manager doesn't depend on version numbers alone.
+			'features'        => array( 'plugins', 'themes', 'agent_update' ),
 			'php'             => PHP_VERSION,
 			'time'            => time(),
 			'software'        => $v['cp'] ? 'ClassicPress' : 'WordPress',
@@ -820,6 +849,283 @@ class CPGA_Core {
 		}
 	}
 
+	/* ------------------------------------------------------------------
+	 * Updating this agent from the manager.
+	 *
+	 * The manager sends every file of the new agent in one signed request.
+	 * Nothing is touched until every PHP file passes a syntax check. The
+	 * current agent is backed up, the files are replaced, and then this
+	 * request (still running the old code) asks the new code for its status
+	 * over HTTP. If the new code doesn't answer properly, the backup goes
+	 * back before this request ends, so a bad update can't cut the manager off.
+	 * ---------------------------------------------------------------- */
+
+	/** The agent's own folder (wp-content/plugins/cp-guard-agent). */
+	public static function agent_dir() {
+		return str_replace( '\\', '/', dirname( __DIR__ ) );
+	}
+
+	/** Files of the agent, relative to its folder, sorted; hidden files skipped. */
+	private static function agent_file_list( $dir ) {
+		$out = array();
+		if ( ! is_dir( $dir ) ) {
+			return $out;
+		}
+		$it = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ) );
+		foreach ( $it as $f ) {
+			$rel = str_replace( '\\', '/', substr( $f->getPathname(), strlen( $dir ) + 1 ) );
+			if ( $f->isFile() && ! preg_match( '~(^|/)\.~', $rel ) ) {
+				$out[] = $rel;
+			}
+		}
+		sort( $out, SORT_STRING );
+		return $out;
+	}
+
+	/**
+	 * One fingerprint for the whole agent: the manager compares it with its own
+	 * copy to tell whether this site's agent is out of date, even when the
+	 * version number hasn't changed. The manager computes it the same way.
+	 */
+	public static function agent_fingerprint() {
+		$dir = self::agent_dir();
+		$all = '';
+		foreach ( self::agent_file_list( $dir ) as $rel ) {
+			$all .= $rel . "\n" . hash_file( 'sha256', $dir . '/' . $rel ) . "\n";
+		}
+		return hash( 'sha256', $all );
+	}
+
+	/** Forget compiled copies of a file, so PHP runs the new code at once. */
+	private static function forget_compiled( $file ) {
+		if ( function_exists( 'opcache_invalidate' ) ) {
+			@opcache_invalidate( $file, true );
+		}
+	}
+
+	/** Replace the agent's files with $files (relative path => contents); remove files not in it. */
+	private static function write_agent_files( $dir, array $files ) {
+		foreach ( $files as $rel => $data ) {
+			$path = $dir . '/' . $rel;
+			if ( ! is_dir( dirname( $path ) ) && ! @mkdir( dirname( $path ), 0755, true ) ) {
+				throw new RuntimeException( 'Could not create ' . dirname( $rel ) );
+			}
+			$tmp = $path . '.cpga-new';
+			if ( false === @file_put_contents( $tmp, $data ) ) {
+				throw new RuntimeException( 'Could not write ' . $rel );
+			}
+			@chmod( $tmp, 0644 );
+			if ( is_file( $path ) ) {
+				@chmod( $path, 0644 );
+			}
+			if ( ! @rename( $tmp, $path ) ) {
+				@unlink( $tmp );
+				throw new RuntimeException( 'Could not replace ' . $rel );
+			}
+			self::forget_compiled( $path );
+		}
+		foreach ( self::agent_file_list( $dir ) as $rel ) {
+			if ( ! array_key_exists( $rel, $files ) ) {
+				@unlink( $dir . '/' . $rel );
+				self::forget_compiled( $dir . '/' . $rel );
+			}
+		}
+		// Folders left empty by removed files.
+		$it = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ), RecursiveIteratorIterator::CHILD_FIRST );
+		foreach ( $it as $f ) {
+			if ( $f->isDir() ) {
+				@rmdir( $f->getPathname() ); // only succeeds when empty
+			}
+		}
+	}
+
+	/** Every file in a folder, as relative path => contents. */
+	private static function read_tree( $dir ) {
+		$out = array();
+		foreach ( self::agent_file_list( $dir ) as $rel ) {
+			$out[ $rel ] = (string) file_get_contents( $dir . '/' . $rel );
+		}
+		return $out;
+	}
+
+	/**
+	 * Ask this site's worker (now running the new files) for its status, signed
+	 * like the manager's requests. Returns array( 'ok' => bool|null, 'why' => text ).
+	 * ok null means the site couldn't be reached from itself (some hosts block that),
+	 * which says nothing about the new code; the manager checks next.
+	 */
+	private function self_check( $url, $expect_version ) {
+		if ( ! function_exists( 'curl_init' ) || ! preg_match( '~^https?://~i', $url ) ) {
+			return array( 'ok' => null, 'why' => 'this server can\'t make web requests to itself' );
+		}
+		$body = json_encode( array(
+			'action' => 'after_update',
+			'params' => array(),
+			'ts'     => time(),
+			'nonce'  => bin2hex( random_bytes( 16 ) ),
+		) );
+		$ch = curl_init( $url );
+		curl_setopt_array( $ch, array(
+			CURLOPT_POST           => true,
+			CURLOPT_POSTFIELDS     => $body,
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT        => 60,
+			CURLOPT_CONNECTTIMEOUT => 15,
+			// The reply's signature proves it came from this agent's key, so the
+			// certificate (often self-made on a local site) needn't be checked.
+			CURLOPT_SSL_VERIFYPEER => false,
+			CURLOPT_SSL_VERIFYHOST => 0,
+			CURLOPT_HTTPHEADER     => array( 'Content-Type: application/json', 'X-CPGA-Signature: ' . $this->sign( $body ) ),
+			CURLOPT_HEADER         => true,
+		) );
+		$raw  = curl_exec( $ch );
+		$code = (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
+		$hlen = (int) curl_getinfo( $ch, CURLINFO_HEADER_SIZE );
+		$err  = curl_error( $ch );
+		curl_close( $ch );
+		if ( false === $raw || 0 === $code ) {
+			return array( 'ok' => null, 'why' => 'the site couldn\'t reach itself (' . ( $err ? $err : 'no answer' ) . ')' );
+		}
+		$head  = substr( $raw, 0, $hlen );
+		$reply = substr( $raw, $hlen );
+		$j     = json_decode( $reply, true );
+		if ( ! is_array( $j ) ) {
+			$text = substr( trim( strip_tags( $reply ) ), 0, 200 );
+			return array( 'ok' => false, 'why' => 'the new agent answered HTTP ' . $code . ( '' === $text ? ' with an empty page (a PHP error with error display off)' : ' with: ' . $text ) );
+		}
+		if ( empty( $j['ok'] ) ) {
+			return array( 'ok' => false, 'why' => 'the new agent reported an error: ' . ( isset( $j['error'] ) ? $j['error'] : 'unknown' ) );
+		}
+		$sig = preg_match( '/^X-CPGA-Signature:\s*([0-9a-f]+)/mi', $head, $m ) ? $m[1] : '';
+		if ( ! hash_equals( $this->sign( $reply ), strtolower( $sig ) ) ) {
+			return array( 'ok' => false, 'why' => 'the new agent\'s reply wasn\'t signed with this site\'s key' );
+		}
+		$got = isset( $j['result']['agent'] ) ? (string) $j['result']['agent'] : '?';
+		if ( $got !== $expect_version ) {
+			return array( 'ok' => false, 'why' => 'the site still answers as agent ' . $got . ', not ' . $expect_version . ' (a PHP cache may be serving the old code)' );
+		}
+		return array( 'ok' => true, 'why' => 'the new agent answered' );
+	}
+
+	/**
+	 * Replace this agent with the files the manager sent. $files: relative path =>
+	 * base64 contents. $self_url: this site's worker address as the manager knows it.
+	 */
+	public function agent_update( array $files, $version, $self_url, $job = '' ) {
+		@set_time_limit( 0 );
+		$this->ensure_data_dir();
+		$this->progress_start( $job );
+		$dir = self::agent_dir();
+		try {
+			// 1. Check the package before touching anything.
+			$this->note( 'Checking the ' . count( $files ) . ' files of agent ' . $version . '.' );
+			if ( ! preg_match( '/^\d+\.\d+(\.\d+)?$/', (string) $version ) ) {
+				throw new RuntimeException( 'Not a version number: ' . $version );
+			}
+			$new   = array();
+			$total = 0;
+			foreach ( $files as $rel => $b64 ) {
+				$rel = (string) $rel;
+				if ( ! preg_match( '~^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$~', $rel ) || false !== strpos( $rel, '..' ) ) {
+					throw new RuntimeException( 'Refused a file name: ' . $rel );
+				}
+				$data = base64_decode( (string) $b64, true );
+				if ( false === $data ) {
+					throw new RuntimeException( $rel . ' arrived damaged.' );
+				}
+				$total += strlen( $data );
+				$new[ $rel ] = $data;
+			}
+			if ( $total > 3000000 ) {
+				throw new RuntimeException( 'The package is larger than an agent should be.' );
+			}
+			foreach ( array( 'cp-guard-agent.php', 'worker.php', 'includes/class-cpga-core.php' ) as $must ) {
+				if ( ! isset( $new[ $must ] ) ) {
+					throw new RuntimeException( 'The package has no ' . $must . '.' );
+				}
+			}
+			if ( ! preg_match( "/const\s+VERSION\s*=\s*'([^']+)'/", $new['includes/class-cpga-core.php'], $m ) || $m[1] !== $version ) {
+				throw new RuntimeException( 'The package\'s files don\'t say version ' . $version . '.' );
+			}
+			if ( ! function_exists( 'token_get_all' ) ) {
+				throw new RuntimeException( 'PHP\'s tokenizer extension is off on this server, so the new files can\'t be checked for errors first. Update the agent by hand.' );
+			}
+			foreach ( $new as $rel => $data ) {
+				if ( '.php' === substr( $rel, -4 ) ) {
+					try {
+						token_get_all( $data, TOKEN_PARSE );
+					} catch ( ParseError $e ) {
+						throw new RuntimeException( $rel . ' has a PHP error on line ' . $e->getLine() . ': ' . $e->getMessage() );
+					}
+				}
+			}
+
+			// 2. Back up the current agent.
+			$stamp = gmdate( 'Ymd-His' );
+			$bdir  = $this->data . '/agent-backups/' . self::VERSION . '-' . $stamp;
+			for ( $n = 2; file_exists( $bdir ); $n++ ) {
+				$bdir = $this->data . '/agent-backups/' . self::VERSION . '-' . $stamp . '-' . $n;
+			}
+			$this->note( 'Backing up agent ' . self::VERSION . ' to wp-content/cpga-data/agent-backups/' . basename( $bdir ) . '.' );
+			$old = self::read_tree( $dir );
+			self::copy_tree( $dir, $bdir );
+			$this->prune_agent_backups();
+		} catch ( Exception $e ) {
+			$this->progress_finish( false, 'Stopped before changing anything: ' . $e->getMessage() );
+			throw $e;
+		}
+
+		// 3. Swap in the new files, then make sure the new code answers.
+		try {
+			$this->note( 'Replacing the agent\'s files.' );
+			self::write_agent_files( $dir, $new );
+			$this->note( 'Asking the new agent for its status.' );
+			$check = $this->self_check( $self_url, $version );
+		} catch ( Exception $e ) {
+			$check = array( 'ok' => false, 'why' => $e->getMessage() );
+		}
+		if ( false === $check['ok'] ) {
+			$this->note( 'The new agent failed (' . $check['why'] . '). Putting agent ' . self::VERSION . ' back.' );
+			try {
+				self::write_agent_files( $dir, $old );
+			} catch ( Exception $e ) {
+				$this->progress_finish( false, 'The new agent failed and the old one could not be put back (' . $e->getMessage() . '). Copy the files from wp-content/cpga-data/agent-backups/' . basename( $bdir ) . ' into wp-content/plugins/cp-guard-agent by hand.' );
+				throw new RuntimeException( 'The new agent failed and the old one could not be put back. Copy wp-content/cpga-data/agent-backups/' . basename( $bdir ) . ' into wp-content/plugins/cp-guard-agent by hand.' );
+			}
+			$this->guard_log( 'Agent update to ' . $version . ' failed (' . $check['why'] . '); agent ' . self::VERSION . ' put back' );
+			$this->progress_finish( false, 'Agent ' . self::VERSION . ' was put back.' );
+			throw new RuntimeException( 'The new agent failed (' . $check['why'] . '), so agent ' . self::VERSION . ' was put back.' );
+		}
+		$this->note( null === $check['ok'] ? 'Couldn\'t check the new agent from the site itself (' . $check['why'] . '); the manager checks it next.' : 'The new agent answered and refreshed the guard plugin.' );
+		$this->guard_log( 'Agent updated from ' . self::VERSION . ' to ' . $version . ' by ClassicPress Manager' );
+		$this->progress_finish( true, 'Finished on the site.' );
+		return array(
+			'old'      => self::VERSION,
+			'new'      => $version,
+			'checked'  => true === $check['ok'],
+			'backup'   => basename( $bdir ),
+		);
+	}
+
+	/** Run by the new agent right after an update: refresh the guard plugin from the new code. */
+	public function after_update() {
+		$this->install_mu();
+		return array( 'agent' => self::VERSION, 'mu' => $this->mu_ok() );
+	}
+
+	private function prune_agent_backups() {
+		$all = glob( $this->data . '/agent-backups/*', GLOB_ONLYDIR );
+		if ( ! $all || count( $all ) <= self::KEEP_BACKUPS ) {
+			return;
+		}
+		usort( $all, function ( $a, $b ) {
+			return filemtime( $a ) - filemtime( $b );
+		} );
+		foreach ( array_slice( $all, 0, count( $all ) - self::KEEP_BACKUPS ) as $old ) {
+			self::rrmdir( $old );
+		}
+	}
+
 	private static function rrmdir( $dir ) {
 		if ( ! is_dir( $dir ) || is_link( $dir ) ) {
 			return;
@@ -1047,7 +1353,7 @@ class CPGA_Core {
 
 	/** Actions that need WordPress loaded first. */
 	public static function needs_wordpress( $action ) {
-		return in_array( $action, array( 'plugins', 'plugin_update' ), true );
+		return in_array( $action, array( 'plugins', 'plugin_update', 'themes', 'theme_update' ), true );
 	}
 
 	private static function check_plugin_file( $file ) {
@@ -1070,7 +1376,7 @@ class CPGA_Core {
 		require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
 		require_once __DIR__ . '/class-cpga-upgrader-skin.php';
 		if ( DISALLOW_FILE_MODS ) {
-			throw new RuntimeException( 'DISALLOW_FILE_MODS is set to true somewhere other than the guard block in wp-config.php, so plugins can\'t be updated from here.' );
+			throw new RuntimeException( 'DISALLOW_FILE_MODS is set to true somewhere other than the guard block in wp-config.php, so plugins and themes can\'t be updated from here.' );
 		}
 		// Some paid plugins only offer updates to an administrator.
 		$admins = get_users( array( 'role' => 'administrator', 'number' => 1, 'fields' => 'ID' ) );
@@ -1094,19 +1400,24 @@ class CPGA_Core {
 	}
 
 	/**
-	 * Have WordPress ask WordPress.org (and plugins with their own updater) for updates.
-	 * WordPress gives WordPress.org only 3 seconds outside of cron; allow 30. Returns
-	 * WordPress.org's answer (or error), or null when WordPress didn't ask.
+	 * Have WordPress ask WordPress.org (and plugins or themes with their own updater) for
+	 * updates. $what is 'plugins' or 'themes'. WordPress gives WordPress.org only 3 seconds
+	 * outside of cron; allow 30. Returns WordPress.org's answer (or error), or null when
+	 * WordPress didn't ask.
 	 */
-	private function check_plugin_updates() {
+	private function check_updates( $what ) {
+		$what   = 'themes' === $what ? 'themes' : 'plugins';
+		$one    = 'themes' === $what ? 'theme' : 'plugin';
+		$api    = $what . '/update-check';
+		$name   = 'update_' . $what;
 		$seen   = null;
-		$debug  = function ( $response, $context, $class, $args, $url ) use ( &$seen ) {
-			if ( false !== strpos( (string) $url, 'update-check' ) ) {
+		$debug  = function ( $response, $context, $class, $args, $url ) use ( &$seen, $api ) {
+			if ( false !== strpos( (string) $url, $api ) ) {
 				$seen = $response;
 			}
 		};
-		$longer = function ( $args, $url ) {
-			if ( false !== strpos( (string) $url, 'update-check' ) ) {
+		$longer = function ( $args, $url ) use ( $api ) {
+			if ( false !== strpos( (string) $url, $api ) ) {
 				$args['timeout'] = max( 30, isset( $args['timeout'] ) ? (int) $args['timeout'] : 0 );
 			}
 			return $args;
@@ -1118,31 +1429,45 @@ class CPGA_Core {
 		};
 		add_action( 'http_api_debug', $debug, 10, 5 );
 		add_filter( 'http_request_args', $longer, 10, 2 );
-		add_filter( 'pre_set_site_transient_update_plugins', $keep, PHP_INT_MAX );
-		wp_update_plugins();
+		add_filter( 'pre_set_site_transient_' . $name, $keep, PHP_INT_MAX );
+		if ( 'themes' === $what ) {
+			wp_update_themes();
+		} else {
+			wp_update_plugins();
+		}
 		remove_action( 'http_api_debug', $debug, 10 );
 		remove_filter( 'http_request_args', $longer, 10 );
-		remove_filter( 'pre_set_site_transient_update_plugins', $keep, PHP_INT_MAX );
+		remove_filter( 'pre_set_site_transient_' . $name, $keep, PHP_INT_MAX );
 
 		// If WordPress built a fresh list but couldn't save it (the ClassicPress 2.x
 		// transient bug described in plugins_report), save it directly.
 		if ( is_object( $final ) && isset( $final->response ) ) {
-			$now = get_site_transient( 'update_plugins' );
+			$now = get_site_transient( $name );
 			if ( ! is_object( $now ) || ! isset( $now->last_checked, $final->last_checked ) || $now->last_checked !== $final->last_checked ) {
 				if ( is_multisite() ) {
-					set_site_transient( 'update_plugins', $final );
+					set_site_transient( $name, $final );
 				} else {
-					update_option( '_site_transient_update_plugins', $final, 'no' );
+					update_option( '_site_transient_' . $name, $final, 'no' );
 				}
 			}
 		}
 		if ( is_wp_error( $seen ) ) {
-			throw new RuntimeException( 'WordPress couldn\'t reach WordPress.org to check for plugin updates: ' . $seen->get_error_message() );
+			throw new RuntimeException( 'WordPress couldn\'t reach WordPress.org to check for ' . $one . ' updates: ' . $seen->get_error_message() );
 		}
 		if ( is_array( $seen ) && 200 !== (int) wp_remote_retrieve_response_code( $seen ) ) {
-			throw new RuntimeException( 'WordPress.org answered the plugin update check with HTTP ' . wp_remote_retrieve_response_code( $seen ) . '.' );
+			throw new RuntimeException( 'WordPress.org answered the ' . $one . ' update check with HTTP ' . wp_remote_retrieve_response_code( $seen ) . '.' );
 		}
 		return $seen;
+	}
+
+	/** Mark the saved update list as stale so WordPress asks again (see plugins_report for why not delete it). */
+	private static function mark_updates_stale( $what ) {
+		$name = 'update_' . ( 'themes' === $what ? 'themes' : 'plugins' );
+		$t    = get_site_transient( $name );
+		if ( is_object( $t ) ) {
+			$t->last_checked = 0;
+			set_site_transient( $name, $t );
+		}
 	}
 
 	/** Installed plugins, each with any update WordPress knows about and whether it fits this site. */
@@ -1153,13 +1478,9 @@ class CPGA_Core {
 			// Mark the saved list as stale rather than deleting it. In ClassicPress 2.x
 			// (WordPress 6.2 code) deleting a site transient makes every later save of it
 			// in the same request fail silently, so the fresh list would be lost.
-			$t = get_site_transient( 'update_plugins' );
-			if ( is_object( $t ) ) {
-				$t->last_checked = 0;
-				set_site_transient( 'update_plugins', $t );
-			}
+			self::mark_updates_stale( 'plugins' );
 		}
-		$asked = $this->check_plugin_updates();
+		$asked = $this->check_updates( 'plugins' );
 		if ( $refresh && null === $asked ) {
 			throw new RuntimeException( 'WordPress didn\'t ask WordPress.org for plugin updates. Outgoing requests may be turned off on this site (for example WP_HTTP_BLOCK_EXTERNAL in wp-config.php).' );
 		}
@@ -1213,7 +1534,7 @@ class CPGA_Core {
 			$name = $all[ $file ]['Name'];
 			$old  = $all[ $file ]['Version'];
 			$this->note( 'Asking WordPress for the latest update information.' );
-			$this->check_plugin_updates();
+			$this->check_updates( 'plugins' );
 			$t = get_site_transient( 'update_plugins' );
 			$u = ( is_object( $t ) && isset( $t->response[ $file ] ) ) ? (array) $t->response[ $file ] : null;
 			if ( ! $u || empty( $u['package'] ) ) {

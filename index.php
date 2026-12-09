@@ -432,6 +432,13 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'plugin updated.' ), $log );
 				break;
 
+			case 'agent_update':
+				$log  = cpm_agent_update( $id );
+				$job  = cpm_job( $id );
+				$last = $job ? end( $job['lines'] ) : null;
+				cpm_flash( 'good', $label . ': ' . ( $last ? $last['text'] : 'agent updated.' ), $log );
+				break;
+
 			case 'plugin_update_all':
 				$log = cpm_plugin_update_all( $id );
 				$job = cpm_job( $id );
@@ -462,7 +469,7 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 	}
 	if ( $ajax ) {
 		header( 'Content-Type: application/json; charset=utf-8' );
-		echo json_encode( array( 'done' => true, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all' ), true ) ? cpm_job_report( $id ) : null ) );
+		echo json_encode( array( 'done' => true, 'job' => in_array( $action, array( 'install', 'plugin_update', 'plugin_update_all', 'agent_update' ), true ) ? cpm_job_report( $id ) : null ) );
 		exit;
 	}
 	cpm_redirect();
@@ -673,7 +680,20 @@ ob_start();
 					<div class="site-text">
 						<b><?php echo h( $s['label'] ); ?></b><br>
 						<a href="<?php echo h( $s['url'] ); ?>" target="_blank" rel="noopener" class="muted"><?php echo h( preg_replace( '~^https?://~', '', $s['url'] ) ); ?></a>
-						<div class="muted small">Checked <?php echo h( cpm_when( isset( $s['checked'] ) ? $s['checked'] : 0 ) ); ?><?php echo $st ? ' · agent ' . h( $st['agent'] ) . ' · PHP ' . h( $st['php'] ) : ''; ?></div>
+						<?php $agent_state = cpm_agent_state( $s ); ?>
+						<div class="muted small">Checked <?php echo h( cpm_when( isset( $s['checked'] ) ? $s['checked'] : 0 ) ); ?><?php echo $st ? ' · agent ' . h( $st['agent'] ) . ( in_array( $agent_state, array( 'outdated', 'manual' ), true ) ? ' <span class="warn">(update ready)</span>' : '' ) . ' · PHP ' . h( $st['php'] ) : ''; ?></div>
+						<?php if ( 'outdated' === $agent_state ) :
+							$av  = cpm_agent_version();
+							$avl = version_compare( $av, (string) $st['agent'], '!=' ) ? 'Update agent to ' . $av : 'Update agent (' . $av . ', newer files)';
+							?>
+							<form method="post" class="inline js-job agent-up" data-action="agent_update" data-title="<?php echo h( 'Updating the agent on ' . $s['label'] . ' to ' . $av ); ?>" onsubmit="return confirm(<?php echo h( json_encode( $avl . ' on ' . $s['label'] . "?\n\nThe agent checks the new files, backs itself up, swaps them in and makes sure the new version answers. If it doesn't, the old agent goes back on its own. Takes a few seconds." ) ); ?>);">
+								<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
+								<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
+								<button class="btn small" name="action" value="agent_update"><?php echo h( $avl ); ?></button>
+							</form>
+						<?php elseif ( 'manual' === $agent_state ) : ?>
+							<div class="small muted agent-up">This agent can't update itself. <a href="?download=agent">Download agent <?php echo h( cpm_agent_version() ); ?></a> and install it on the site once (by FTP or the host's file manager if the site is locked); after that it updates from here.</div>
+						<?php endif; ?>
 						<?php if ( ! empty( $s['error'] ) && empty( $s['cert_problem'] ) ) : ?><div class="bad small"><?php echo h( $s['error'] ); ?></div><?php endif; ?>
 					</div>
 				</div>
@@ -1108,6 +1128,8 @@ table.sites{width:100%;border-collapse:collapse}
 .sites td{padding:12px 14px;vertical-align:top}
 .site-cell{display:flex;align-items:flex-start;gap:10px}
 .site-text{min-width:0}
+.agent-up,form.inline.agent-up{display:block;margin-top:6px}
+.warn{color:var(--warn)}
 .site-ico{flex:none;width:24px;height:24px;margin-top:1px;border-radius:5px;object-fit:contain}
 .site-ico.letter{display:inline-flex;align-items:center;justify-content:center;background:var(--cp-violet);color:#fff;font-size:13px;font-weight:600;line-height:1}
 .sites tr.details-row td{padding-top:0;border-bottom:1px solid var(--line)}

@@ -88,7 +88,7 @@ function cpga_locked_updates_notice() {
 	?>
 	<div class="notice notice-info">
 		<p>
-			<strong><?php echo $locked ? 'This site is locked by ClassicPress Guard, so WordPress hides plugin updates here.' : 'DISALLOW_FILE_MODS is set in wp-config.php, so WordPress hides plugin updates here.'; ?></strong>
+			<strong><?php echo $locked ? 'This site is locked by ClassicPress Guard, so WordPress hides plugin updates and the Add New Plugin button here.' : 'DISALLOW_FILE_MODS is set in wp-config.php, so WordPress hides plugin updates and the Add New Plugin button here.'; ?></strong>
 			<?php
 			if ( $n ) {
 				echo esc_html( $n . ' plugin update' . ( 1 === $n ? ' is' : 's are' ) . ' available.' );
@@ -109,6 +109,9 @@ function cpga_locked_updates_notice() {
 		<?php endif; ?>
 		<?php if ( $locked ) : ?>
 			<p>Update them from ClassicPress Manager, which checks that each update fits ClassicPress and backs the plugin up first. Or unlock the site there for a few hours to update from this screen.</p>
+		<?php endif; ?>
+		<?php if ( $locked ) : ?>
+			<p>To add a plugin while the site is locked, unlock it from ClassicPress Manager for a few hours, or upload the plugin's folder to wp-content/plugins by FTP or the host's file manager and then activate it here.</p>
 		<?php endif; ?>
 	</div>
 	<?php
