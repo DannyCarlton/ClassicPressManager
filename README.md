@@ -15,6 +15,8 @@ It has two parts:
 
 The manager always starts the conversation, so it can sit on a home or office network that the sites can't reach.
 
+![The manager's Sites page: each site with its ClassicPress version, database state, lock, and plugin and theme updates, and the Versions block in the menu](docs/screenshot.png)
+
 ## Arranging the site list
 
 Sites appear in the order you set. Drag a site by the grip (the dots left of its name), or click the small arrows above and below the grip, or focus the grip and use the up and down arrow keys. The order is saved in the manager's storage, so it's the same in every browser and for the scheduled check. Until you move a site, the list is by name; after that, new sites go to the bottom.
