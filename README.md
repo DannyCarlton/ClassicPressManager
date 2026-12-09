@@ -128,7 +128,7 @@ Install the agent while the site's dashboard can still install plugins. If `DISA
 
 ## Updating the manager
 
-Every manager checks this repository's GitHub Releases (cached for 6 hours, and whenever you click **Check for updates** in the menu). The menu's **Versions** block shows the latest ClassicPress release and this manager's version; when a newer manager release is out it shows **Update to X** (and a dot on the icon when the menu is collapsed), and the scheduled check emails you once about it. Nothing installs by itself.
+Every manager checks this repository's GitHub Releases (at most once an hour as pages load, and right away whenever you click **Check for updates** in the menu). The menu's **Versions** block shows the latest ClassicPress release and this manager's version; when a newer manager release is out it shows **Update to X** (and a dot on the icon when the menu is collapsed), and the scheduled check emails you once about it. Nothing installs by itself.
 
 Clicking it:
 

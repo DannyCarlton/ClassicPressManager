@@ -74,7 +74,11 @@ function cpm_self_update_blocker() {
 	return null;
 }
 
-/** The latest release on GitHub, cached for 6 hours. 'version' is null when none is published. */
+/**
+ * The latest release on GitHub, cached for an hour (GitHub allows 60 unauthenticated
+ * lookups an hour per address); Check for updates skips the cache. 'version' is null
+ * when none is published.
+ */
 function cpm_manager_release( $force = false ) {
 	$dir = cpm_update_folder();
 	if ( '' !== $dir ) {
@@ -102,7 +106,7 @@ function cpm_manager_release( $force = false ) {
 		);
 	}
 	$cached = cpm_store()->get( 'manager_release' );
-	if ( ! $force && $cached && $cached['checked'] > time() - 6 * 3600 && ( ! isset( $cached['repo'] ) || $cached['repo'] === cpm_update_repo() ) ) {
+	if ( ! $force && $cached && $cached['checked'] > time() - 3600 && ( ! isset( $cached['repo'] ) || $cached['repo'] === cpm_update_repo() ) ) {
 		return $cached;
 	}
 	$r = cpm_http( 'https://api.github.com/repos/' . cpm_update_repo() . '/releases/latest', array(
