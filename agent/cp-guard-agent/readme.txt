@@ -17,6 +17,7 @@ Once the site is added to ClassicPress Manager, the manager can:
 * convert the site from WordPress to ClassicPress, with a database and core backup first;
 * lock the site: background updates off, dashboard file changes off, core files read-only, and a must-use plugin that refuses any core update package;
 * update plugins one at a time while the site stays locked, with a backup first and updates that need a newer WordPress held back;
+* update themes the same way, showing which theme is active, which is its parent and which are child themes, and putting the old version back if an update would turn the theme in use into a block theme (ClassicPress can't display those);
 * unlock it for a few hours so you can update plugins and themes, after which it locks itself again;
 * update this agent itself, checking the new files first and putting the old agent back if the new one doesn't answer;
 * show a log of every blocked core-update attempt, including which plugin or theme made it;
@@ -37,6 +38,12 @@ Core updates only ever happen from ClassicPress Manager.
 * A small block in wp-config.php between "BEGIN ClassicPress Guard" and "END ClassicPress Guard".
 
 == Changelog ==
+
+= 1.2.0 (later build) =
+* Theme updates from ClassicPress Manager: lists installed themes (including ones WordPress calls broken, such as a block-theme parent of the active child theme) with any update and whether it fits the site, backs the theme up to wp-content/cpga-data/theme-backups (3 per theme), updates it with WordPress's own updater while the site stays locked, and puts the backup back if the update fails or turns the theme in use into a block theme.
+* The Themes screen explains why theme updates and the Add New Theme button are hidden while the site is locked.
+* Reports what it can do (features) in its status, so ClassicPress Manager can tell which agents handle themes.
+* Self-update leaves unchanged files alone and, where Windows won't rename over an open file, writes the file in place, so updating the agent no longer fails on worker.php on Windows servers.
 
 = 1.2.0 =
 * Updates itself from ClassicPress Manager: the new files are checked for PHP errors before anything changes, the current agent is backed up to wp-content/cpga-data/agent-backups (last 3 kept), and the new agent must answer a signed status request before the update counts; otherwise the old agent goes back at once. Agents before this version must be updated by hand once.

@@ -907,6 +907,11 @@ class CPGA_Core {
 	private static function write_agent_files( $dir, array $files ) {
 		foreach ( $files as $rel => $data ) {
 			$path = $dir . '/' . $rel;
+			// Leave unchanged files alone. Besides saving work, Windows won't replace a file
+			// that's open, and worker.php is open while it runs this update.
+			if ( is_file( $path ) && hash_equals( (string) hash_file( 'sha256', $path ), hash( 'sha256', $data ) ) ) {
+				continue;
+			}
 			if ( ! is_dir( dirname( $path ) ) && ! @mkdir( dirname( $path ), 0755, true ) ) {
 				throw new RuntimeException( 'Could not create ' . dirname( $rel ) );
 			}
@@ -919,8 +924,12 @@ class CPGA_Core {
 				@chmod( $path, 0644 );
 			}
 			if ( ! @rename( $tmp, $path ) ) {
+				// Windows refuses to rename over an open file; writing into it often still works.
+				$ok = false !== @file_put_contents( $path, $data );
 				@unlink( $tmp );
-				throw new RuntimeException( 'Could not replace ' . $rel );
+				if ( ! $ok ) {
+					throw new RuntimeException( 'Could not replace ' . $rel );
+				}
 			}
 			self::forget_compiled( $path );
 		}
@@ -1739,8 +1748,11 @@ class CPGA_Core {
 		$aparent = (string) get_template();
 		$wpv     = preg_replace( '/[^0-9.].*$/', '', (string) $wp_version );
 		$out     = array();
-		foreach ( wp_get_themes() as $slug => $theme ) {
+		// errors => null: include themes WordPress calls broken (on ClassicPress that can be the
+		// block-theme parent of the active child theme), so the list shows what the site uses.
+		foreach ( wp_get_themes( array( 'errors' => null ) ) as $slug => $theme ) {
 			$slug     = (string) $slug;
+			$errors   = $theme->errors();
 			$template = (string) $theme->get_template();
 			$parent   = $theme->parent();
 			$dirs     = array( $theme->get_stylesheet_directory() );
@@ -1760,6 +1772,7 @@ class CPGA_Core {
 				'own_root'         => self::same_dir( $theme->get_theme_root(), $this->content . '/themes' ),
 				'requires'         => $requires,
 				'too_new'          => '' !== $requires && version_compare( $requires, $wpv, '>' ),
+				'error'            => is_wp_error( $errors ) ? $errors->get_error_message() : null,
 				'update'           => null,
 			);
 			if ( isset( $resp[ $slug ] ) ) {

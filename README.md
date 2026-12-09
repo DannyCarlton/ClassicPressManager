@@ -39,6 +39,17 @@ Point at a site's **Locked** badge to see each layer and whether it's in place.
 
 **Limits.** The lock can't stop something running as root (a server-level tool run by the host), and file permissions can't stop a whole folder from being renamed. The scheduled check catches both: it alerts you, and one click converts the site back.
 
+## Plugin and theme updates
+
+While a site is locked, WordPress hides every plugin and theme update. Each site's row in the manager has a **Plugins** box and a **Themes** box instead:
+
+* **Check plugin updates** / **Check theme updates** asks the site's WordPress for available updates. An update that needs a newer WordPress than ClassicPress reports (or a newer PHP than the server has) is held back and says why.
+* **Update** (one item) or **Update all** (one at a time) backs the plugin or theme up into `wp-content/cpga-data/plugin-backups` or `theme-backups` (3 kept per item), runs WordPress's own updater while the site stays locked, then loads the home page. If the update fails, the page shows an error, comes back blank, or the site stops answering, the old version goes back. **Update all** stops at the first update that breaks the site.
+* The Themes box lists every installed theme and labels the **Active** theme, the **Parent of the active theme**, **Child of …** themes, and **Block themes**. ClassicPress can't display block themes, so a theme update that would turn the theme in use into one is reversed. Parent themes are updated before child themes. Themes WordPress calls broken (often a block-theme parent of the active child theme) are listed too; WordPress doesn't check those for updates.
+* On the site's own Plugins and Themes screens, a notice explains why updates are hidden and lists the ones available.
+
+Theme updates need the current agent; the Themes box says so until **Update agent** has been clicked for that site.
+
 ## Blocked plugins
 
 Some hosts install their own WordPress plugin on every site (Imunify360's `imunify-security`, for example) and put it back when it's removed. Plugins on the **Protection settings** list (`imunify-security` by default):
