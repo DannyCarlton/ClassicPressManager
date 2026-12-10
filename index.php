@@ -1469,11 +1469,14 @@ h4{margin:12px 0 4px;font-size:13.5px;font-weight:600;color:var(--cp-violet-2)}
 svg{display:block}
 
 /* Menu */
-.side{position:fixed;inset:0 auto 0 0;width:var(--side);background:var(--chrome);display:flex;flex-direction:column;z-index:30;transition:width .18s,transform .18s;overflow:hidden}
+html{scrollbar-color:rgba(255,255,255,.24) var(--canvas)}
+.side{position:fixed;inset:0 auto 0 0;width:var(--side);background:var(--chrome);display:flex;flex-direction:column;z-index:30;transition:width .18s,transform .18s;overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.18) transparent}
+.side > *{flex:none}
 .brand{height:var(--top);flex:none;display:flex;align-items:center;gap:10px;padding:0 20px;color:#fff;text-decoration:none;font-size:16.5px;font-weight:600;white-space:nowrap;border-bottom:1px solid var(--chrome-line)}
 .brand .mark{width:32px;height:32px;flex:none}
 .brand .mark svg{width:32px;height:32px}
-.side nav{flex:1;overflow-y:auto;padding:14px 12px}
+.side .side-sites{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:14px 12px 8px}
+.side .side-manager{padding:10px 12px 8px;border-top:1px solid var(--chrome-line)}
 .side .tools{padding:10px 12px 16px;border-top:1px solid var(--chrome-line)}
 .side .section{font-size:11px;font-weight:500;letter-spacing:.09em;text-transform:uppercase;color:rgba(255,255,255,.42);margin:6px 10px 8px;white-space:nowrap}
 .side .item{display:flex;align-items:center;gap:13px;padding:8px 10px;margin-bottom:2px;border-radius:8px;color:var(--chrome-ink);font-size:14px;font-weight:600;text-decoration:none;white-space:nowrap}
@@ -1572,7 +1575,26 @@ body.side-mini .side .ver-form .btn svg{margin:0}
 }
 
 /* Sites in the menu */
-.side .site-nav{margin-top:2px}
+/* The site list scrolls by itself, with a thin scrollbar in the menu's colors: faint until
+   the pointer is over the list. (Firefox and current Chrome/Edge use scrollbar-color;
+   the ::-webkit-scrollbar rules are for older Chrome, Edge and Safari.) */
+.side .site-nav{flex:1 1 auto;min-height:112px;overflow-y:auto;overscroll-behavior:contain;margin:2px -8px 0 0;padding-right:2px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.14) transparent}
+.side .site-nav:hover{scrollbar-color:rgba(111,211,232,.55) transparent}
+.side .site-nav::-webkit-scrollbar{width:8px}
+.side .site-nav::-webkit-scrollbar-track{background:transparent}
+.side .site-nav::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14);border-radius:8px}
+.side .site-nav:hover::-webkit-scrollbar-thumb{background:rgba(111,211,232,.55)}
+/* Short windows: tighter spacing, so the site list keeps room for at least three sites
+   before the whole menu has to scroll. */
+@media (max-height:860px){
+	.side .item{padding:5px 10px}
+	.side .section{margin:4px 10px 4px}
+	.side .side-sites{padding-top:10px}
+	.side .side-manager,.side .vers{padding-top:6px;padding-bottom:4px}
+	.side .tools{padding-top:6px;padding-bottom:8px}
+	.side .ver{padding:3px 10px}
+	.side .site-nav{min-height:96px}
+}
 .side .site-link{font-weight:500;font-size:13.5px}
 .side .site-link .nav-ico{position:relative;flex:none;width:18px;height:18px}
 .side .site-link img,.side .site-link .ltr{display:block;width:18px;height:18px;border-radius:4px;object-fit:contain}
@@ -1775,7 +1797,8 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 <script>try{if(localStorage.getItem('cpm-side-mini')==='1'){document.body.classList.add('side-mini');}}catch(e){}</script>
 <aside class="side" aria-label="Menu">
 	<a class="brand" href="./"><span class="mark"><?php echo cpm_logo(); ?></span><span class="name">ClassicPress Manager</span></a>
-	<nav>
+	<?php // Only the list of sites scrolls; the rest of the menu stays put. ?>
+	<nav class="side-sites" aria-label="Sites">
 		<?php
 		$nav_sel = isset( $opts['selected'] ) ? (string) $opts['selected'] : '';
 		$nav_url = isset( $opts['page_url'] ) ? (string) $opts['page_url'] : './';
@@ -1798,18 +1821,6 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 			<div class="nav-none label" id="site-nav-none" hidden>No site matches the search.</div>
 			</div>
 		<?php endif; ?>
-		<div class="section">Manager</div>
-		<?php
-		$nav_items = array(
-			'where'      => array( 'server', 'Where this runs', 'Where this manager runs' ),
-			'add'        => array( 'add', 'Add a site', 'Add a site' ),
-			'protection' => array( 'shield', 'Protection settings', 'Protection settings' ),
-			'log'        => array( 'log', 'Manager log', 'Manager log' ),
-		);
-		foreach ( $nav_items as $nv => $ni ) :
-			?>
-			<a class="item<?php echo $nv === $nav_view ? ' active' : ''; ?>" href="?view=<?php echo h( $nv ); ?>" data-view-link="<?php echo h( $nv ); ?>" title="<?php echo h( $ni[2] ); ?>"<?php echo $nv === $nav_view ? ' aria-current="page"' : ''; ?>><?php echo cpm_icon( $ni[0] ); ?><span class="label"><?php echo h( $ni[1] ); ?></span><?php if ( 'where' === $nv && ! empty( $opts['where_warn'] ) ) : ?><span class="count" title="Needs attention">!</span><?php endif; ?></a>
-		<?php endforeach; ?>
 	</nav>
 	<?php if ( ! empty( $opts['versions'] ) ) :
 		$v   = $opts['versions'];
@@ -1830,7 +1841,7 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 					<?php endif; ?>
 				</span>
 			</div>
-			<div class="ver" title="<?php echo h( $mr ? 'This manager, and the newest release in ' . cpm_update_source_label() . ( ! empty( $mr['checked'] ) ? '. Checked ' . cpm_when( $mr['checked'] ) : '' ) . '.' : (string) $v['mrel_err'] ); ?>">
+			<div class="ver" title="<?php echo h( ( $mr ? 'This manager, and the newest release in ' . cpm_update_source_label() . ( ! empty( $mr['checked'] ) ? '. Checked ' . cpm_when( $mr['checked'] ) : '' ) . '.' : (string) $v['mrel_err'] ) . ( $v['git'] ? ' This is a git checkout, so it updates with git pull.' : '' ) ); ?>">
 				<?php echo cpm_icon( 'server' ); ?>
 				<?php if ( $v['m_avail'] ) : ?><span class="dot" aria-hidden="true"></span><?php endif; ?>
 				<span class="label">
@@ -1844,7 +1855,8 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 					<?php else : ?>
 						<small class="bad">update check failed</small>
 					<?php endif; ?>
-					<?php if ( $v['git'] ) : ?><small>git checkout: updates with git pull</small><?php endif; ?>
+					<?php // Only worth saying when there's something to update to (it's why there's no Update button). ?>
+					<?php if ( $v['git'] && $v['m_avail'] ) : ?><small>git checkout: update with git pull</small><?php endif; ?>
 				</span>
 			</div>
 			<?php if ( $v['m_avail'] ) : ?>
@@ -1867,6 +1879,20 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 			</form>
 		</div>
 	<?php endif; ?>
+	<nav class="side-manager" aria-label="Manager">
+		<div class="section">Manager</div>
+		<?php
+		$nav_items = array(
+			'where'      => array( 'server', 'Where this runs', 'Where this manager runs' ),
+			'add'        => array( 'add', 'Add a site', 'Add a site' ),
+			'protection' => array( 'shield', 'Protection settings', 'Protection settings' ),
+			'log'        => array( 'log', 'Manager log', 'Manager log' ),
+		);
+		foreach ( $nav_items as $nv => $ni ) :
+			?>
+			<a class="item<?php echo $nv === $nav_view ? ' active' : ''; ?>" href="?view=<?php echo h( $nv ); ?>" data-view-link="<?php echo h( $nv ); ?>" title="<?php echo h( $ni[2] ); ?>"<?php echo $nv === $nav_view ? ' aria-current="page"' : ''; ?>><?php echo cpm_icon( $ni[0] ); ?><span class="label"><?php echo h( $ni[1] ); ?></span><?php if ( 'where' === $nv && ! empty( $opts['where_warn'] ) ) : ?><span class="count" title="Needs attention">!</span><?php endif; ?></a>
+		<?php endforeach; ?>
+	</nav>
 	<div class="tools">
 		<div class="section">Tools</div>
 		<a class="item" href="?download=agent" title="Download agent plugin"><?php echo cpm_icon( 'download' ); ?><span class="label">Agent plugin</span></a>
