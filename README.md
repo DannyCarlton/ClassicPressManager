@@ -19,6 +19,8 @@ The manager always starts the conversation, so it can sit on a home or office ne
 
 ## Arranging the site list
 
+The menu's **Sites** section lists **All sites** (with the total number of alerts) and then each site, with its favicon and a colored dot: red when it's broken or unreachable, amber when it needs attention, aqua when updates are waiting, green when all is well. Click a site in the menu, or its name in the list, to see only that site with all its details; **All sites** goes back to the compact list. The view is part of the page address (`?site=…`), so it can be bookmarked, and the browser's Back button works.
+
 Sites appear in the order you set. Drag a site by the grip (the dots left of its name), or click the small arrows above and below the grip, or focus the grip and use the up and down arrow keys. The order is saved in the manager's storage, so it's the same in every browser and for the scheduled check. Until you move a site, the list is by name; after that, new sites go to the bottom.
 
 **Show** at the top of the list changes only what you see, not the saved order: in your order, by name, or needs attention first (sites that are broken or unreachable, then unprotected sites or sites with alerts, then sites with updates waiting, each group in your order). Each browser remembers its choice.
@@ -88,7 +90,7 @@ A tool running as root on the server can still replace core files; nothing insid
 
 ## Where to run the manager
 
-The manager only ever starts connections to your sites, so it can run on a computer at home or in an office, or on a public web server. The page's **Where this manager runs** panel works out which one it's on (override with `'network'` in `config.php`) and lists what that means.
+The manager only ever starts connections to your sites, so it can run on a computer at home or in an office, or on a public web server. The page's **Where this manager runs** panel works out which one it's on (override with `'network'` in `config.php`, or `CPM_NETWORK` in Docker) and lists what that means.
 
 | | Private network (home/office computer) | Public server |
 |---|---|---|
@@ -127,7 +129,7 @@ To change the password or storage later, rename `config.php` and open the manage
 
 ## Running in Docker
 
-> **Not tested yet.** The Docker image is new in 1.3.2 and hasn't been built and run end to end. Its parts were checked separately (the signed-release download and signature check, and the manager working with its settings in the data volume), but not the image itself. Until this note is gone, use it to try the manager out, and report problems on GitHub Issues. For managing live sites, the regular install above is the tested way.
+> **Tested on Intel/AMD (amd64) Linux.** The image has been run end to end there (setup, adding and updating sites, the lock, the scheduled check, data kept across restarts, and building from source). The ARM image hasn't been run yet, nor MariaDB/MySQL or Files storage inside the container. Report problems on GitHub Issues.
 
 The manager also comes as a Docker image: PHP 8.3 with Apache and every extension it needs, the scheduled check built in, and settings kept in a volume.
 
@@ -135,10 +137,12 @@ The manager also comes as a Docker image: PHP 8.3 with Apache and every extensio
 docker compose up -d
 ```
 
-with the `docker-compose.yml` from this repository (it's short; copy it anywhere). Then open http://localhost:8080/ and run setup. Keep the **Data folder** setup suggests (`/var/www/html/data`): that's the volume, and setup's `config.php` goes into it too. SQLite or Files storage needs nothing else; for MariaDB/MySQL, point setup at your database server.
+with the `docker-compose.yml` from this repository (it's short; copy it anywhere). Then open http://localhost:8080/ and run setup. Setup's **Data folder** is fixed to `/var/www/html/data`: that's the volume, and setup's `config.php` goes into it too. SQLite or Files storage needs nothing else; for MariaDB/MySQL, point setup at your database server.
+
+Set `CPM_NETWORK` in the compose file to `"local"` (a computer at home or in an office) or `"public"` (a server on the internet). Inside a container the manager can't see where the computer running Docker is, so the **Where this manager runs** panel asks until this is set.
 
 * **Updating:** `docker compose pull`, then `docker compose up -d`. The menu still says when a new release is out, but the **Update** button is replaced by a note, since files changed inside a container are lost when it's recreated. Your settings and sites stay in the volume.
-* **Scheduled check:** runs every 15 minutes inside the container (`CPM_CHECK_MINUTES` in the compose file; `0` turns it off). Its alerts show on the page and in `docker compose logs`. Email alerts (`alert_email`) don't work in the container yet: PHP's mail() has no mail program to hand messages to there.
+* **Scheduled check:** runs every 15 minutes inside the container (`CPM_CHECK_MINUTES` in the compose file; `0` turns it off). Its alerts show on the page and in `docker compose logs`, which also gets one line per run when there are none (for example `3 sites checked, no alerts.`), so you can see the check is alive. The container's own health check is left out of the access log. Email alerts (`alert_email`) don't work in the container yet: PHP's mail() has no mail program to hand messages to there.
 * **Who can reach it:** the compose file publishes port 8080 to this computer only. To use it from other computers on your network, change `"127.0.0.1:8080:80"` to `"8080:80"`. On a public server, put an HTTPS reverse proxy (Caddy, Traefik, nginx) in front, set `CPM_BEHIND_PROXY` to `"1"`, and don't publish the port to the internet: this page holds the keys to every site.
 * **Editing `config.php`:** it's in the volume. Copy it out with `docker compose cp manager:/var/www/html/data/config.php .`, edit it, and copy it back with `docker compose cp config.php manager:/var/www/html/data/config.php`.
 * **Inside the image:** the manager's files belong to root and only the data folder is writable by the web server. `apache2` serves it as `www-data`.
@@ -155,6 +159,17 @@ To build it yourself instead: `docker build -t classicpressmanager .` (the relea
 4. In the manager: **Add a site**, paste the key, **Add site**.
 
 Install the agent while the site's dashboard can still install plugins. If `DISALLOW_FILE_MODS` is already set, upload the `cp-guard-agent` folder to `wp-content/plugins/` by FTP or the host's file manager instead.
+
+### One manager per site
+
+Connect each site to one manager only. Nothing stops you pasting the same key into a second manager, and it will connect, but the two managers then work against each other:
+
+* **Blocked plugins flip back and forth.** At every check, each manager sets the site's blocked-plugin list to its own **Protection settings**. If the two lists differ, the site's list changes at every check.
+* **Agent updates follow the newest manager.** Once one manager installs a newer agent, the older manager stops offering agent updates for that site until it's updated too (it won't put an older agent back). Managers before 1.3.3 don't have this check and will offer the downgrade.
+* **Both act on their own.** Each manager re-locks, converts back and updates on its own schedule, and each has its own log, so neither shows everything that happened to the site.
+* **Revoking one means revoking all.** A site has one key. Taking it away from one manager (**Create a new key** on the site) cuts off every manager, and the others need the new key pasted in again.
+
+To move a site to another manager, add it to the new one, then click **Remove from manager** for it in the old one.
 
 ## Updating the manager
 
@@ -204,7 +219,7 @@ php tools/release.php build --as=1.3.0.1
 
 ## Scheduled check
 
-`check.php` checks every site, re-locks any managed site whose lock is broken or whose unlock ran out, and prints alerts (nothing when all is well). With `alert_email` set it also emails them.
+`check.php` checks every site, re-locks any managed site whose lock is broken or whose unlock ran out, and prints alerts (nothing when all is well, except in Docker, where it prints one line per run). With `alert_email` set it also emails them.
 
 * **Windows Task Scheduler:** program `C:\xampp\php\php.exe`, argument `"<path to>\ClassicPressManager\check.php"`, every 15 minutes.
 * **Linux cron:** `*/15 * * * * php /path/to/ClassicPressManager/check.php`
@@ -252,3 +267,7 @@ GPL-2.0-or-later, like WordPress and ClassicPress. See `LICENSE`.
 The page design is original work under the same license. The logo (`logo.svg`, a hand holding a quill) began as an image made with Google Gemini and was traced to vector for this project. ClassicPress Manager is an independent project, not made by the ClassicPress team; it uses ClassicPress's brand colors but not the ClassicPress feather or logo, which ClassicPress doesn't allow third parties to use.
 
 By [Danny Carlton](https://dannycarlton.com).
+
+## How it was made
+
+ClassicPress Manager was vibe coded: Danny Carlton described what it should do, tested each version on his own sites and decided what went in, and Claude, Anthropic's AI model, wrote the code and documentation through conversation. Every release was run against real ClassicPress and WordPress sites before it was published.

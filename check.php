@@ -94,7 +94,7 @@ cpm_store()->set( 'last_check', array( 'time' => time(), 'sites' => count( cpm_s
 if ( $lines ) {
 	echo implode( PHP_EOL, $lines ), PHP_EOL;
 	cpm_send_alerts( $lines );
-} elseif ( getenv( 'CPM_DOCKER' ) ) {
+} elseif ( cpm_in_docker() ) {
 	$count = count( cpm_sites() );
 	echo $count, 1 === $count ? ' site' : ' sites', ' checked, no alerts.', PHP_EOL;
 } 

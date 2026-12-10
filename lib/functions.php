@@ -8,7 +8,7 @@
  * @link    https://github.com/DannyCarlton/ClassicPressManager
  */
 
-define( 'CPM_VERSION', '1.3.2' );
+define( 'CPM_VERSION', '1.3.3' );
 define( 'CPM_ROOT', dirname( __DIR__ ) );
 define( 'DAY_SECONDS_CPM', 86400 );
 
@@ -179,14 +179,39 @@ function cpm_is_private_ip( $ip ) {
 	return false === filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE );
 }
 
+/** True inside the Docker image, which sets CPM_DOCKER. */
+function cpm_in_docker() {
+	return (bool) getenv( 'CPM_DOCKER' );
+}
+
+/**
+ * In Docker: minutes between the container's scheduled checks (CPM_CHECK_MINUTES; 0 = off),
+ * read the same way docker/entrypoint.sh reads it (anything but a whole number means 15).
+ */
+function cpm_docker_check_minutes() {
+	$m = (string) getenv( 'CPM_CHECK_MINUTES' );
+	return ctype_digit( $m ) ? (int) $m : 15;
+}
+
 /**
  * 'local' when both this server's address and the address its name resolves to are private,
- * otherwise 'public'. config.php 'network' => 'local' or 'public' overrides the guess.
+ * otherwise 'public'. config.php 'network' => 'local' or 'public' overrides the guess, and
+ * so does the CPM_NETWORK environment variable (set in docker-compose.yml).
+ *
+ * In Docker the addresses are the container's own and say nothing about where the host is,
+ * so without config.php or CPM_NETWORK the answer is 'unset' and the page asks for it.
  */
 function cpm_network() {
 	$forced = cpm_config( 'network' );
 	if ( in_array( $forced, array( 'local', 'public' ), true ) ) {
 		return array( 'type' => $forced, 'why' => 'set in config.php' );
+	}
+	$env = strtolower( trim( (string) getenv( 'CPM_NETWORK' ) ) );
+	if ( in_array( $env, array( 'local', 'public' ), true ) ) {
+		return array( 'type' => $env, 'why' => 'set by CPM_NETWORK in docker-compose.yml' );
+	}
+	if ( cpm_in_docker() ) {
+		return array( 'type' => 'unset', 'why' => 'CPM_NETWORK isn\'t set in docker-compose.yml' );
 	}
 	$addr = isset( $_SERVER['SERVER_ADDR'] ) ? (string) $_SERVER['SERVER_ADDR'] : '';
 	$host = isset( $_SERVER['HTTP_HOST'] ) ? trim( preg_replace( '/:\d+$/', '', (string) $_SERVER['HTTP_HOST'] ), '[]' ) : '';
@@ -1566,11 +1591,18 @@ function cpm_agent_version() {
 
 /**
  * 'current' (same files as the manager's copy), 'outdated' (can be updated from here),
+ * 'newer' (a later version than the manager's copy: sending ours would downgrade it),
  * 'manual' (an agent too old to update itself), or null (not checked yet).
  */
 function cpm_agent_state( array $site ) {
 	if ( empty( $site['status']['agent'] ) ) {
 		return null;
+	}
+	// The site may have a later agent from another manager, or from before this manager was
+	// rolled back. Same version with different files still counts as outdated.
+	$mine = cpm_agent_version();
+	if ( '?' !== $mine && version_compare( (string) $site['status']['agent'], $mine, '>' ) ) {
+		return 'newer';
 	}
 	if ( empty( $site['status']['agent_files'] ) ) {
 		return 'manual';
@@ -1592,6 +1624,9 @@ function cpm_agent_update( $id ) {
 	try {
 		if ( 'manual' === cpm_agent_state( $site ) ) {
 			throw new RuntimeException( 'This site\'s agent (' . $site['status']['agent'] . ') can\'t update itself. Install agent ' . $v . ' by hand once (Agent plugin in the menu); after that it updates from here.' );
+		}
+		if ( 'newer' === cpm_agent_state( $site ) ) {
+			throw new RuntimeException( 'This site\'s agent (' . $site['status']['agent'] . ') is newer than this manager\'s copy (' . $v . '), so updating would put an older agent back. Update this manager instead.' );
 		}
 		$files = array_map( 'base64_encode', cpm_agent_files() );
 		cpm_job_note( $id, 'Sending agent ' . $v . ' (' . count( $files ) . ' files) to the site.', true );

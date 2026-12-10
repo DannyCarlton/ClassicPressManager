@@ -95,7 +95,8 @@ if ( ! cpm_config( 'configured' ) ) {
 
 	if ( 'POST' === $_SERVER['REQUEST_METHOD'] && isset( $_POST['setup'] ) ) {
 		$f['storage']  = isset( $_POST['storage'] ) ? (string) $_POST['storage'] : 'files';
-		$f['data_dir'] = trim( isset( $_POST['data_dir'] ) ? (string) $_POST['data_dir'] : '' );
+		// In Docker the data folder is the volume; anything kept elsewhere is lost when the container is recreated.
+		$f['data_dir'] = cpm_in_docker() ? $defaults['data_dir'] : trim( isset( $_POST['data_dir'] ) ? (string) $_POST['data_dir'] : '' );
 		$f['timezone'] = isset( $_POST['timezone'] ) ? (string) $_POST['timezone'] : 'UTC';
 		$f['import']   = ! empty( $_POST['import'] );
 		foreach ( array( 'host', 'port', 'name', 'user', 'pass', 'prefix' ) as $k ) {
@@ -205,8 +206,13 @@ if ( ! cpm_config( 'configured' ) ) {
 
 		<fieldset>
 			<legend>Data folder</legend>
-			<label><input name="data_dir" value="<?php echo h( $f['data_dir'] ); ?>" class="mono"></label>
-			<p class="small muted">Holds the agent download and, for Files or SQLite, the stored data. A folder outside the web root is safest; this one blocks web access with .htaccess.</p>
+			<?php if ( cpm_in_docker() ) : ?>
+				<label><input name="data_dir" value="<?php echo h( $f['data_dir'] ); ?>" class="mono" readonly></label>
+				<p class="small muted">This is the container's data volume (cpm-data in docker-compose.yml). It holds config.php, the agent download and, for Files or SQLite, the stored data, and the web server never serves it. It can't be changed here: anything kept outside the volume would be lost when the container is recreated.</p>
+			<?php else : ?>
+				<label><input name="data_dir" value="<?php echo h( $f['data_dir'] ); ?>" class="mono"></label>
+				<p class="small muted">Holds the agent download and, for Files or SQLite, the stored data. A folder outside the web root is safest; this one blocks web access with .htaccess.</p>
+			<?php endif; ?>
 			<?php if ( $has_files ) : ?>
 				<label class="choice"><input type="checkbox" name="import" value="1" <?php echo $f['import'] ? 'checked' : ''; ?>>
 					Copy the sites already stored in this folder's data files into SQLite or MariaDB/MySQL.</label>
@@ -689,13 +695,29 @@ cpm_page_start( 'Sites', array( 'shell' => true, 'alerts' => $count['alerts'], '
 
 <?php
 $net        = cpm_network();
+$docker     = cpm_in_docker();
+$docker_min = $docker ? cpm_docker_check_minutes() : 0;
 $last_check = cpm_store()->get( 'last_check' );
 $check_age  = $last_check ? time() - (int) $last_check['time'] : null;
-$check_ok   = null !== $check_age && $check_age < 3600;
+// Elsewhere the check is late after an hour. The container runs it on its own schedule, so
+// there it's late only after missing a whole run (its loop has stopped).
+$check_due  = ( $docker && $docker_min > 0 ) ? $docker_min * 120 + 120 : 3600;
+$check_ok   = null !== $check_age && $check_age < $check_due;
 $check_text = null === $check_age ? 'has never run' : 'last ran ' . ( $check_age < 120 ? 'just now' : ( $check_age < 7200 ? round( $check_age / 60 ) . ' minutes ago' : ( $check_age < 172800 ? round( $check_age / 3600 ) . ' hours ago' : round( $check_age / 86400 ) . ' days ago' ) ) );
+if ( $docker && $docker_min > 0 && null === $check_age ) {
+	// Before setup the check can't run, so a new container waits for its first run after setup.
+	$check_ok   = time() - (int) @filemtime( CPM_ROOT . '/config.php' ) < $check_due;
+	$check_text = 'hasn\'t run yet';
+}
+if ( $docker && 0 === $docker_min ) {
+	$check_ok   = false;
+	$check_text = 'is turned off';
+}
 $https      = ! empty( $_SERVER['HTTPS'] ) && 'off' !== $_SERVER['HTTPS'];
 $windows    = 'WIN' === strtoupper( substr( PHP_OS, 0, 3 ) );
 $is_local   = 'local' === $net['type'];
+$net_label  = 'unset' === $net['type'] ? '' : ( $is_local ? 'private network (home or office)' : 'public server' );
+$where_text = $docker ? 'Docker container' . ( $net_label ? ', ' . $net_label : '' ) : $net_label;
 ?>
 <?php
 // The panels below (where, add a site, protection) are printed after the sites table,
@@ -703,12 +725,27 @@ $is_local   = 'local' === $net['type'];
 ob_start();
 ?>
 <details class="card where" id="where" data-fold="panel-where" <?php echo ( ! $check_ok || ( ! $is_local && ! $https ) ) ? 'open' : ''; ?>>
-	<summary><b>Where this manager runs</b> <span class="muted small">· <?php echo $is_local ? 'private network (home or office)' : 'public server'; ?> ·</span>
+	<summary><b>Where this manager runs</b> <span class="muted small">· <?php echo h( $where_text ); ?> ·</span>
 		<span class="small <?php echo $check_ok ? 'good' : 'bad'; ?>">scheduled check <?php echo h( $check_text ); ?></span></summary>
-	<p class="small muted">Detected: <?php echo h( $net['why'] ); ?>. If that's wrong, set 'network' to 'local' or 'public' in config.php.</p>
-	<?php if ( ! $check_ok ) : ?>
+	<?php if ( $docker ) : ?>
+		<p class="small muted">This manager runs in a Docker container. The address it sees for itself<?php echo ! empty( $_SERVER['SERVER_ADDR'] ) ? ' (' . h( $_SERVER['SERVER_ADDR'] ) . ')' : ''; ?> is the container's own, so it says nothing about where the computer running Docker is.<?php echo 'unset' !== $net['type'] ? ' Private network or public server: ' . h( $net['why'] ) . '.' : ''; ?></p>
+		<?php if ( 'unset' === $net['type'] ) : ?>
+			<p class="small"><b>Say where the computer running Docker is.</b> In docker-compose.yml, under environment, set CPM_NETWORK to "local" (a computer at home or in an office) or "public" (a server on the internet), then run docker compose up -d. Until then this panel can't show which advice applies.</p>
+		<?php endif; ?>
+		<?php if ( 0 === $docker_min ) : ?>
+			<p class="small bad">The container's scheduled check is turned off (CPM_CHECK_MINUTES is 0 in docker-compose.yml), so nothing watches your sites between visits to this page. Set it to "15" and run docker compose up -d.</p>
+		<?php elseif ( ! $check_ok ) : ?>
+			<p class="small bad">The container should run the check every <?php echo (int) $docker_min; ?> minute<?php echo 1 === $docker_min ? '' : 's'; ?> (CPM_CHECK_MINUTES), but it <?php echo h( $check_text ); ?>. Its loop may have stopped: run docker compose restart, then look at docker compose logs.</p>
+		<?php else : ?>
+			<p class="small muted">The container runs the check every <?php echo (int) $docker_min; ?> minute<?php echo 1 === $docker_min ? '' : 's'; ?> (CPM_CHECK_MINUTES in docker-compose.yml) and writes a line to docker compose logs each time.</p>
+		<?php endif; ?>
+	<?php else : ?>
+		<p class="small muted">Detected: <?php echo h( $net['why'] ); ?>. If that's wrong, set 'network' to 'local' or 'public' in config.php.</p>
+	<?php endif; ?>
+	<?php if ( ! $check_ok && ! $docker ) : ?>
 		<p class="small bad">Nothing is watching your sites between visits to this page. Schedule check.php to run every 15 minutes (<?php echo $windows ? 'Windows Task Scheduler: program php.exe, argument check.php with its full path' : 'cron: */15 * * * * php ' . h( CPM_ROOT ) . '/check.php'; ?>). See the README.</p>
 	<?php endif; ?>
+	<?php if ( 'unset' !== $net['type'] ) : ?>
 	<div class="where-grid">
 	<?php if ( $is_local ) : ?>
 		<div>
@@ -727,7 +764,9 @@ ob_start();
 				<li>Sites can't contact this computer, so a problem is found at the next check (up to 15 minutes), not the moment it happens.</li>
 				<li>You can't open this page away from this network without a VPN or remote desktop.</li>
 				<li>Every command comes from your home address. If a host's firewall blocks it, the error shows on the site's row; ask the host to allow that address.</li>
-				<?php if ( cpm_config( 'alert_email' ) && $windows ) : ?>
+				<?php if ( $docker ) : ?>
+					<?php // Email from the container is covered in the Docker notes below. ?>
+				<?php elseif ( cpm_config( 'alert_email' ) && $windows ) : ?>
 					<li>Alert email uses PHP's mail(), which on Windows only works if php.ini names an SMTP server.</li>
 				<?php elseif ( ! cpm_config( 'alert_email' ) ) : ?>
 					<li>No alert email is set (alert_email in config.php), so alerts only show on this page and in check.php's output.</li>
@@ -752,10 +791,11 @@ ob_start();
 		<div>
 			<h4>Risks to handle</h4>
 			<ul class="small">
-				<?php if ( ! $https ) : ?><li class="bad">This page isn't using HTTPS, so your password and site keys cross the internet unencrypted. Turn on HTTPS before adding sites.</li><?php endif; ?>
+				<?php if ( ! $https && $docker ) : ?><li class="bad">This page isn't using HTTPS, so your password and site keys cross the internet unencrypted. Put an HTTPS reverse proxy (Caddy, Traefik, nginx) in front of the container and set CPM_BEHIND_PROXY to "1" before adding sites.</li>
+				<?php elseif ( ! $https ) : ?><li class="bad">This page isn't using HTTPS, so your password and site keys cross the internet unencrypted. Turn on HTTPS before adding sites.</li><?php endif; ?>
 				<li>This login page guards the keys to every site. Use a long password, and consider a second lock: the folder protected with .htpasswd, or access limited to your IP address.</li>
 				<li>Don't run it on the same hosting account as the sites it manages: anything that reaches that account (including the host's own tools) reaches the manager and its keys too.</li>
-				<li>Keep data_dir outside the web root if the host allows it.</li>
+				<?php if ( ! $docker ) : ?><li>Keep data_dir outside the web root if the host allows it.</li><?php endif; ?>
 			</ul>
 		</div>
 		<div>
@@ -768,6 +808,16 @@ ob_start();
 		</div>
 	<?php endif; ?>
 	</div>
+	<?php endif; ?>
+	<?php if ( $docker ) : ?>
+		<h4>Docker notes</h4>
+		<ul class="small">
+			<li>To update: docker compose pull, then docker compose up -d. Settings and sites stay in the cpm-data volume.</li>
+			<li>The data folder is the cpm-data volume (<?php echo h( cpm_data_dir() ); ?>). Keep everything there: anything stored elsewhere in the container is lost when it's recreated.</li>
+			<li>Alert email can't be sent from the container yet (the image has no mail program for PHP's mail()), so alerts show only on this page and in docker compose logs.</li>
+			<li>config.php is in the volume. To edit it, copy it out with docker compose cp (see the README, "Running in Docker").</li>
+		</ul>
+	<?php endif; ?>
 </details>
 
 <details class="card" id="add" data-fold="panel-add" <?php echo $sites ? '' : 'open'; ?>>
@@ -862,6 +912,8 @@ ob_start();
 								<input type="hidden" name="site" value="<?php echo h( $id ); ?>">
 								<button class="btn small" name="action" value="agent_update"><?php echo h( $avl ); ?></button>
 							</form>
+						<?php elseif ( 'newer' === $agent_state ) : ?>
+							<div class="small muted agent-up">This site's agent is newer than this manager's copy (<?php echo h( cpm_agent_version() ); ?>). Update this manager to send it agent updates again.</div>
 						<?php elseif ( 'manual' === $agent_state ) : ?>
 							<div class="small muted agent-up">This agent can't update itself. <a href="?download=agent">Download agent <?php echo h( cpm_agent_version() ); ?></a> and install it on the site once (by FTP or the host's file manager if the site is locked); after that it updates from here.</div>
 						<?php endif; ?>

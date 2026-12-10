@@ -58,7 +58,8 @@ LABEL org.opencontainers.image.title="ClassicPress Manager" \
 
 # CPM_DOCKER tells the manager it is in a container: it offers no self-update (pull the new
 # image instead). CPM_CHECK_MINUTES: how often check.php runs (0 = never). CPM_BEHIND_PROXY:
-# 1 when an HTTPS reverse proxy sits in front.
+# 1 when an HTTPS reverse proxy sits in front. CPM_NETWORK (not set here; docker-compose.yml):
+# "local" or "public", where the computer running Docker is.
 ENV CPM_DOCKER=1 \
 	CPM_CHECK_MINUTES=15 \
 	CPM_BEHIND_PROXY=0
