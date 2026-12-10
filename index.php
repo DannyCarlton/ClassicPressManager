@@ -1569,7 +1569,7 @@ summary.plughead:focus-visible{outline:2px solid var(--cp-aqua);outline-offset:2
 dialog.job{width:min(660px,94vw);padding:0;border:1px solid var(--line-strong);border-radius:var(--radius);box-shadow:0 24px 70px rgba(0,0,0,.5);color:var(--ink);background:var(--card);font-size:14px}
 dialog.job::backdrop{background:rgba(20,8,28,.62)}
 dialog.job .panel-hdr{margin:0}
-.job-body{padding:14px 18px 6px;max-height:62vh;overflow:auto}
+.job-body{padding:14px 18px 6px;height:min(420px,62vh);overflow:auto}
 .job-steps,.job-steps .sub{list-style:none;margin:0;padding:0}
 .job-steps li{position:relative;padding:4px 0 4px 26px}
 .job-steps .sub{margin:4px 0 4px 2px;padding-left:6px;border-left:2px solid var(--line)}
