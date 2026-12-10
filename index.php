@@ -54,7 +54,12 @@ function cpm_flash( $type, $text, array $log = array() ) {
 }
 
 function cpm_redirect() {
-	header( 'Location: ' . strtok( $_SERVER['REQUEST_URI'], '?' ) );
+	// Keep the site being viewed (?site=ID), so a form sent from it comes back to it.
+	$to = strtok( $_SERVER['REQUEST_URI'], '?' );
+	if ( isset( $_GET['site'] ) && is_string( $_GET['site'] ) && '' !== $_GET['site'] ) {
+		$to .= '?site=' . rawurlencode( $_GET['site'] );
+	}
+	header( 'Location: ' . $to );
 	exit;
 }
 
@@ -614,7 +619,46 @@ $versions = array(
 	'csrf'     => $csrf,
 );
 
-cpm_page_start( 'Sites', array( 'shell' => true, 'alerts' => $count['alerts'], 'versions' => $versions ) );
+// How much a site needs attention: 0 broken or unreachable, 1 unprotected or alerts, 2 updates waiting, 3 fine.
+// Used by "needs attention first" and by the dot beside each site in the menu.
+function cpm_site_attn( array $s, $release ) {
+	$st    = isset( $s['status'] ) ? $s['status'] : null;
+	$lock  = $st ? $st['lock'] : null;
+	$is_wp = $st && 'WordPress' === $st['software'];
+	$older = $st && ! $is_wp && $release && version_compare( preg_replace( '/\+.*$/', '', (string) $st['cp_version'] ), $release['version'], '<' );
+	if ( ! $st || $is_wp || ! empty( $s['health']['problem'] ) || ! empty( $s['cert_problem'] ) || ! empty( $s['error'] ) ) {
+		return 0;
+	}
+	if ( ! empty( $s['alerts'] ) || ! empty( $s['convert_blocked'] ) || ( $lock && 'locked' !== $lock['state'] ) ) {
+		return 1;
+	}
+	if ( $older || in_array( cpm_agent_state( $s ), array( 'outdated', 'manual' ), true )
+		|| ( ! empty( $s['plugins']['plugins'] ) && cpm_plugin_counts( $s['plugins'] )['ready'] )
+		|| ( ! empty( $s['themes']['themes'] ) && cpm_ext_counts( $s['themes'], 'theme' )['ready'] ) ) {
+		return 2;
+	}
+	return 3;
+}
+
+$attn_of  = array();
+$site_nav = array();
+foreach ( $sites as $id => $s ) {
+	$id             = (string) $id;
+	$attn_of[ $id ] = cpm_site_attn( $s, $release );
+	$site_nav[]     = array(
+		'id'     => $id,
+		'label'  => (string) $s['label'],
+		'icon'   => isset( $s['icon']['data'] ) ? (string) $s['icon']['data'] : '',
+		'attn'   => $attn_of[ $id ],
+		'alerts' => empty( $s['alerts'] ) ? 0 : count( $s['alerts'] ),
+	);
+}
+// One site at a time (?site=ID) shows that site with all its details; without it, the
+// list shows every site's main row only.
+$selected = ( isset( $_GET['site'] ) && is_string( $_GET['site'] ) && isset( $sites[ $_GET['site'] ] ) ) ? $_GET['site'] : '';
+$page_url = strtok( $_SERVER['REQUEST_URI'], '?' );
+
+cpm_page_start( 'Sites', array( 'shell' => true, 'alerts' => $count['alerts'], 'versions' => $versions, 'site_nav' => $site_nav, 'selected' => $selected, 'page_url' => $page_url ) );
 ?>
 <div class="crumbs"><a href="./">ClassicPress Manager</a> / Sites</div>
 <div class="page-head">
@@ -758,11 +802,11 @@ ob_start();
 <?php $cpm_panels = ob_get_clean(); ?>
 
 <?php if ( $sites ) : ?>
-<section class="card table-card" id="sites">
-<div class="panel-hdr"><h2>Sites</h2><span class="muted small">Type in the search box above (or press /) to filter.<?php echo count( $sites ) > 1 ? ' Drag a site by its grip to move it.' : ''; ?></span>
+<section class="card table-card<?php echo $selected ? ' one-site' : ''; ?>" id="sites">
+<div class="panel-hdr"><h2 class="all-only">Sites</h2><a class="one-only back-all" href="<?php echo h( $page_url ); ?>" data-site="">&larr; All sites</a><span class="muted small all-only">Click a site's name (here or in the menu) to see its details. Type in the search box above (or press /) to filter.<?php echo count( $sites ) > 1 ? ' Drag a site by its grip to move it.' : ''; ?></span>
 	<span id="order-state" class="small" role="status"></span>
 	<?php if ( count( $sites ) > 1 ) : ?>
-		<label class="sort-by">Show
+		<label class="sort-by all-only">Show
 			<select id="site-sort" title="Only changes what you see here; your order stays saved.">
 				<option value="custom">in your order</option>
 				<option value="name">by name</option>
@@ -781,18 +825,7 @@ ob_start();
 		$is_wp = $st && 'WordPress' === $st['software'];
 		// Ignore build details after '+' (2.7.4+migration.20261021 is 2.7.4), as version numbers should.
 		$older = $st && ! $is_wp && $release && version_compare( preg_replace( '/\+.*$/', '', (string) $st['cp_version'] ), $release['version'], '<' );
-		// For "needs attention first": 0 broken or unreachable, 1 unprotected or alerts, 2 updates waiting, 3 fine.
-		if ( ! $st || $is_wp || ! empty( $s['health']['problem'] ) || ! empty( $s['cert_problem'] ) || ! empty( $s['error'] ) ) {
-			$attn = 0;
-		} elseif ( ! empty( $s['alerts'] ) || ! empty( $s['convert_blocked'] ) || ( $lock && 'locked' !== $lock['state'] ) ) {
-			$attn = 1;
-		} elseif ( $older || in_array( cpm_agent_state( $s ), array( 'outdated', 'manual' ), true )
-			|| ( ! empty( $s['plugins']['plugins'] ) && cpm_plugin_counts( $s['plugins'] )['ready'] )
-			|| ( ! empty( $s['themes']['themes'] ) && cpm_ext_counts( $s['themes'], 'theme' )['ready'] ) ) {
-			$attn = 2;
-		} else {
-			$attn = 3;
-		}
+		$attn = $attn_of[ $id ];
 		$move = function ( $dir ) use ( $csrf, $id, $s ) {
 			$up = 'up' === $dir;
 			return '<form method="post" class="move-form"><input type="hidden" name="csrf" value="' . h( $csrf ) . '"><input type="hidden" name="site" value="' . h( $id ) . '"><input type="hidden" name="dir" value="' . $dir . '">'
@@ -800,7 +833,7 @@ ob_start();
 				. '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="' . ( $up ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4' ) . '" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button></form>';
 		};
 		?>
-	<tbody class="site-group" data-id="<?php echo h( $id ); ?>" data-name="<?php echo h( $s['label'] ); ?>" data-attn="<?php echo (int) $attn; ?>">
+	<tbody class="site-group<?php echo $id === $selected ? ' sel' : ''; ?>" data-id="<?php echo h( $id ); ?>" data-name="<?php echo h( $s['label'] ); ?>" data-attn="<?php echo (int) $attn; ?>">
 		<tr class="<?php echo $is_wp ? 'row-wp' : ''; ?>">
 			<td>
 				<div class="site-cell">
@@ -816,7 +849,7 @@ ob_start();
 						<span class="site-ico letter" aria-hidden="true"><?php echo h( function_exists( 'mb_substr' ) ? mb_strtoupper( mb_substr( (string) $s['label'], 0, 1, 'UTF-8' ), 'UTF-8' ) : strtoupper( substr( (string) $s['label'], 0, 1 ) ) ); ?></span>
 					<?php endif; ?>
 					<div class="site-text">
-						<b><?php echo h( $s['label'] ); ?></b><br>
+						<a class="site-open" href="?site=<?php echo h( rawurlencode( $id ) ); ?>" data-site="<?php echo h( $id ); ?>" title="Show this site's details"><b><?php echo h( $s['label'] ); ?></b></a><br>
 						<a href="<?php echo h( $s['url'] ); ?>" target="_blank" rel="noopener" class="muted"><?php echo h( preg_replace( '~^https?://~', '', $s['url'] ) ); ?></a>
 						<?php $agent_state = cpm_agent_state( $s ); ?>
 						<div class="muted small">Checked <?php echo h( cpm_when( isset( $s['checked'] ) ? $s['checked'] : 0 ) ); ?><?php echo $st ? ' · agent ' . h( $st['agent'] ) . ( in_array( $agent_state, array( 'outdated', 'manual' ), true ) ? ' <span class="warn">(update ready)</span>' : '' ) . ' · PHP ' . h( $st['php'] ) : ''; ?></div>
@@ -1428,6 +1461,30 @@ body.side-mini .side .ver-form .btn svg{margin:0}
 	body.side-mini .side .ver-form .btn{width:100%}
 }
 
+/* Sites in the menu */
+.side .site-nav{margin-top:2px}
+.side .site-link{font-weight:500;font-size:13.5px}
+.side .site-link .nav-ico{position:relative;flex:none;width:18px;height:18px}
+.side .site-link img,.side .site-link .ltr{display:block;width:18px;height:18px;border-radius:4px;object-fit:contain}
+.side .site-link .ltr{display:grid;place-items:center;background:rgba(255,255,255,.14);color:#fff;font-size:11px;font-weight:600;line-height:1}
+.side .site-link .label{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.side .site-link .sdot{position:absolute;right:-3px;bottom:-3px;width:9px;height:9px;border-radius:50%;box-shadow:0 0 0 2px var(--chrome)}
+.side .sdot.a0{background:#ff8a7a}.side .sdot.a1{background:#f4c06a}.side .sdot.a2{background:var(--cp-aqua-light)}.side .sdot.a3{background:#5fcf8c}
+.side .site-link.hide{display:none}
+.side .nav-none{margin:2px 10px 8px;font-size:12px;color:rgba(255,255,255,.5)}
+/* One site, or the list of all sites */
+#sites.one-site .all-only,#sites:not(.one-site) .one-only{display:none}
+#sites:not(.one-site) tr.details-row{display:none}
+#sites:not(.one-site) .sites td{border-bottom:1px solid var(--line)}
+#sites:not(.one-site) tbody.site-group:last-of-type td{border-bottom:0}
+#sites.one-site tbody.site-group:not(.sel){display:none}
+#sites.one-site .mover{display:none}
+.back-all{font-size:14px;font-weight:600;color:var(--cp-violet);text-decoration:none}
+.back-all:hover{color:var(--cp-aqua)}
+a.site-open{color:inherit;text-decoration:none}
+a.site-open:hover b{color:var(--cp-aqua);text-decoration:underline}
+#sites.one-site a.site-open{pointer-events:none}
+
 /* Sites table */
 .table-card{padding:0}
 .table-card .panel-hdr{margin:0}
@@ -1607,8 +1664,28 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 <aside class="side" aria-label="Menu">
 	<a class="brand" href="./"><span class="mark"><?php echo cpm_logo(); ?></span><span class="name">ClassicPress Manager</span></a>
 	<nav>
+		<?php
+		$nav_sel = isset( $opts['selected'] ) ? (string) $opts['selected'] : '';
+		$nav_url = isset( $opts['page_url'] ) ? (string) $opts['page_url'] : './';
+		$attn_tx = array( 'not working or not reachable', 'needs attention', 'updates waiting', 'fine' );
+		?>
+		<div class="section">Sites</div>
+		<a class="item site-all<?php echo '' === $nav_sel ? ' active' : ''; ?>" href="<?php echo h( $nav_url ); ?>" data-site="" title="All sites"><?php echo cpm_icon( 'sites' ); ?><span class="label">All sites</span><?php if ( ! empty( $opts['alerts'] ) ) : ?><span class="count" title="Alerts"><?php echo (int) $opts['alerts']; ?></span><?php endif; ?></a>
+		<?php if ( isset( $opts['site_nav'] ) ) : ?>
+			<div class="site-nav" id="site-nav">
+			<?php foreach ( $opts['site_nav'] as $n ) :
+				$ltr = function_exists( 'mb_substr' ) ? mb_strtoupper( mb_substr( $n['label'], 0, 1, 'UTF-8' ), 'UTF-8' ) : strtoupper( substr( $n['label'], 0, 1 ) );
+				?>
+				<a class="item site-link<?php echo $n['id'] === $nav_sel ? ' active' : ''; ?>" href="?site=<?php echo h( rawurlencode( $n['id'] ) ); ?>" data-site="<?php echo h( $n['id'] ); ?>" title="<?php echo h( $n['label'] . ': ' . $attn_tx[ $n['attn'] ] ); ?>"<?php echo $n['id'] === $nav_sel ? ' aria-current="page"' : ''; ?>>
+					<span class="nav-ico"><?php if ( 0 === strpos( $n['icon'], 'data:image/' ) ) : ?><img src="<?php echo h( $n['icon'] ); ?>" alt="" width="18" height="18"><?php else : ?><span class="ltr" aria-hidden="true"><?php echo h( $ltr ); ?></span><?php endif; ?><span class="sdot a<?php echo (int) $n['attn']; ?>" aria-hidden="true"></span></span>
+					<span class="label"><?php echo h( $n['label'] ); ?></span>
+					<?php if ( $n['alerts'] ) : ?><span class="count" title="Alerts"><?php echo (int) $n['alerts']; ?></span><?php endif; ?>
+				</a>
+			<?php endforeach; ?>
+			<div class="nav-none label" id="site-nav-none" hidden>No site matches the search.</div>
+			</div>
+		<?php endif; ?>
 		<div class="section">Manager</div>
-		<a class="item active" href="#sites" title="Sites"><?php echo cpm_icon( 'sites' ); ?><span class="label">Sites</span><?php if ( ! empty( $opts['alerts'] ) ) : ?><span class="count" title="Alerts"><?php echo (int) $opts['alerts']; ?></span><?php endif; ?></a>
 		<a class="item" href="#where" title="Where this manager runs"><?php echo cpm_icon( 'server' ); ?><span class="label">Where this runs</span></a>
 		<a class="item" href="#add" title="Add a site"><?php echo cpm_icon( 'add' ); ?><span class="label">Add a site</span></a>
 		<a class="item" href="#protection" title="Protection settings"><?php echo cpm_icon( 'shield' ); ?><span class="label">Protection settings</span></a>
@@ -1777,6 +1854,69 @@ function cpm_page_end() {
 			if (next && next.classList.contains('details-row')) { next.style.display = hit ? '' : 'none'; }
 		});
 	});
+	// One site at a time. The menu lists every site; clicking one (or a site's name in the
+	// list) shows only that site with its details, and "All sites" goes back to the list.
+	// The address carries ?site=ID, so reloads, forms and Back keep the same view.
+	var sitesCard = document.getElementById('sites');
+	var siteNav = document.getElementById('site-nav');
+	var showSite = function (id, push) {
+		if (!sitesCard) { return; }
+		var found = false;
+		sitesCard.querySelectorAll('tbody.site-group').forEach(function (g) {
+			var on = !!id && g.getAttribute('data-id') === id;
+			g.classList.toggle('sel', on);
+			if (on) { found = true; }
+		});
+		if (!found) { id = ''; }
+		sitesCard.classList.toggle('one-site', !!id);
+		document.querySelectorAll('.side [data-site]').forEach(function (a) {
+			var on = a.getAttribute('data-site') === id;
+			a.classList.toggle('active', on);
+			if (on && id) { a.setAttribute('aria-current', 'page'); } else { a.removeAttribute('aria-current'); }
+		});
+		if (push) {
+			history.pushState({ site: id }, '', location.pathname + (id ? '?site=' + encodeURIComponent(id) : ''));
+		}
+		window.scrollTo(0, 0);
+	};
+	document.addEventListener('click', function (e) {
+		var a = e.target.closest ? e.target.closest('a[data-site]') : null;
+		if (!a || !sitesCard || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) { return; }
+		e.preventDefault();
+		body.classList.remove('side-open');
+		if (q.value) { q.value = ''; q.dispatchEvent(new Event('input')); }
+		showSite(a.getAttribute('data-site'), true);
+	});
+	window.addEventListener('popstate', function () {
+		var m = /[?&]site=([^&]*)/.exec(location.search);
+		showSite(m ? decodeURIComponent(m[1]) : '', false);
+	});
+	// Searching goes back to the list and filters the menu's sites too.
+	q.addEventListener('input', function () {
+		var v = q.value.toLowerCase().trim();
+		if (v && sitesCard && sitesCard.classList.contains('one-site')) { showSite('', true); }
+		if (!siteNav) { return; }
+		var any = false;
+		siteNav.querySelectorAll('.site-link').forEach(function (a) {
+			var hit = !v || a.textContent.toLowerCase().indexOf(v) > -1;
+			a.classList.toggle('hide', !hit);
+			if (hit) { any = true; }
+		});
+		document.getElementById('site-nav-none').hidden = any;
+	});
+	// The menu's list follows the list's order: after a drag, an arrow move, or a "Show" change.
+	if (sitesCard && siteNav) {
+		var tbl = sitesCard.querySelector('table.sites');
+		var none = document.getElementById('site-nav-none');
+		var syncNav = function () {
+			tbl.querySelectorAll('tbody.site-group').forEach(function (g) {
+				var a = siteNav.querySelector('.site-link[data-site="' + (window.CSS && CSS.escape ? CSS.escape(g.getAttribute('data-id')) : g.getAttribute('data-id')) + '"]');
+				if (a) { siteNav.insertBefore(a, none); }
+			});
+		};
+		new MutationObserver(syncNav).observe(tbl, { childList: true });
+		syncNav();
+	}
 	document.addEventListener('keydown', function (e) {
 		var tag = document.activeElement ? document.activeElement.tagName : '';
 		if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) { e.preventDefault(); q.focus(); }
