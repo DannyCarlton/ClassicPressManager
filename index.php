@@ -1215,8 +1215,19 @@ ob_start();
 											<?php if ( $tr['active'] ) : ?><span class="tag good">Active</span><?php endif; ?>
 											<?php if ( $tr['parent_of_active'] ) : ?><span class="tag" title="The active theme is a child of this theme, so the site uses this theme's files too.">Parent of the active theme</span><?php endif; ?>
 											<?php if ( $tr['parent'] ) : ?><span class="tag" title="<?php echo h( 'Child theme: it uses ' . $tr['parent_name'] . ' for anything it doesn\'t override.' ); ?>">Child of <?php echo h( $tr['parent_name'] ); ?></span><?php endif; ?>
-											<?php if ( $tr['block'] ) : ?><span class="tag bad" title="Built from HTML templates with no index.php. ClassicPress can't display it: the front end comes out blank.">Block theme</span><?php endif; ?>
-											<?php if ( ! empty( $tr['error'] ) ) : ?><span class="tag" title="<?php echo h( 'WordPress reports: ' . $tr['error'] . ' WordPress doesn\'t check broken themes for updates.' ); ?>">WordPress calls it broken</span><?php endif; ?>
+											<?php
+											// ClassicPress uses WordPress's older theme check, which calls any theme without
+											// index.php broken. For a block theme that's expected, not damage, so say so.
+											$block_err = $tr['block'] && ! empty( $tr['error'] );
+											$block_tip = $tr['parent_of_active']
+												? 'Built from HTML templates with no index.php. It works here only as the parent of the active child theme, which supplies the PHP templates. On its own, ClassicPress can\'t display it.'
+												: 'Built from HTML templates with no index.php. ClassicPress can\'t display it: the front end comes out blank.';
+											if ( $block_err ) {
+												$block_tip .= ' ClassicPress counts a theme without index.php as broken (it reports: ' . $tr['error'] . ') and doesn\'t check it for updates.';
+											}
+											?>
+											<?php if ( $tr['block'] ) : ?><span class="tag<?php echo $tr['parent_of_active'] ? '' : ' bad'; ?>" title="<?php echo h( $block_tip ); ?>">Block theme</span><?php endif; ?>
+											<?php if ( ! empty( $tr['error'] ) && ! $block_err ) : ?><span class="tag bad" title="<?php echo h( 'WordPress reports: ' . $tr['error'] . ' WordPress doesn\'t check broken themes for updates.' ); ?>">WordPress calls it broken</span><?php endif; ?>
 											<?php if ( ! empty( $tr['is_default'] ) ) : ?><span class="tag" title="WordPress switches to this theme if the active theme ever goes missing, so Remove unused keeps it.">Fallback</span><?php endif; ?>
 											<?php if ( ! $used ) : ?><span class="muted small">(not in use)</span><?php endif; ?>
 										</td>
@@ -1228,7 +1239,7 @@ ob_start();
 												<span class="bad">Held back:</span> <?php echo h( $u['why'] ); ?>
 											<?php elseif ( ! empty( $tr['error'] ) || $tr['too_new'] ) : ?>
 												<span class="warn"><?php echo h( trim(
-													( ! empty( $tr['error'] ) ? 'Not checked for updates: WordPress skips themes it calls broken.' : 'Up to date.' )
+													( $block_err ? 'Not checked for updates: ClassicPress doesn\'t check block themes.' : ( ! empty( $tr['error'] ) ? 'Not checked for updates: WordPress skips themes it calls broken.' : 'Up to date.' ) )
 													. ( $tr['too_new'] ? ' This version asks for WordPress ' . $tr['requires'] . '; ClassicPress reports ' . $th['wp_version'] . '.' : '' )
 												) ); ?></span>
 											<?php else : ?>
