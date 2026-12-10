@@ -34,13 +34,20 @@ COPY docker/apache-proxy.conf /etc/apache2/conf-available/cpm-proxy.conf
 COPY docker/entrypoint.sh /usr/local/bin/cpm-entrypoint
 # The manager's files belong to root, so the web server can't change them; only the data
 # folder (a volume) is writable. Setup writes config.php into the volume through a link.
+# php:apache leaves /var/www/html at mode 1777, which would let www-data add files to the
+# web root, so it goes back to 755.
+# The health check (below) asks for the page every 2 minutes; those requests are left out
+# of the access log so they don't bury real visits and alerts in docker compose logs.
 RUN set -eux; \
 	chown -R root:root /var/www/html; \
+	chmod 755 /var/www/html; \
 	mkdir -p /var/www/html/data; \
 	chown www-data:www-data /var/www/html/data; \
 	ln -s data/config.php /var/www/html/config.php; \
 	sed -i 's/\r$//' /usr/local/bin/cpm-entrypoint /etc/apache2/conf-available/cpm.conf /etc/apache2/conf-available/cpm-proxy.conf; \
 	chmod 755 /usr/local/bin/cpm-entrypoint; \
+	sed -i 's#^\([[:space:]]*CustomLog .* combined\)$#\1 env=!cpm_health#' /etc/apache2/sites-available/000-default.conf; \
+	grep -q 'env=!cpm_health' /etc/apache2/sites-available/000-default.conf; \
 	a2enconf cpm
 
 LABEL org.opencontainers.image.title="ClassicPress Manager" \
@@ -58,6 +65,6 @@ ENV CPM_DOCKER=1 \
 
 VOLUME /var/www/html/data
 EXPOSE 80
-HEALTHCHECK --interval=2m --timeout=10s --start-period=30s CMD curl -fsS -o /dev/null http://localhost/ || exit 1
+HEALTHCHECK --interval=2m --timeout=10s --start-period=30s CMD curl -fsS -o /dev/null -A cpm-healthcheck http://127.0.0.1/ || exit 1
 ENTRYPOINT ["cpm-entrypoint"]
 CMD ["apache2-foreground"]

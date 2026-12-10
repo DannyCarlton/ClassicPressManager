@@ -7,7 +7,8 @@
  *
  * Checks every site, re-locks any managed site whose lock is broken or whose
  * unlock period has ended, prints alerts, and emails them if alert_email is set.
- * Prints nothing when all is well.
+ * Prints nothing when all is well, except in the Docker image (CPM_DOCKER set), where it
+ * prints one line per run so docker compose logs shows the check is still running.
  *
  * @package ClassicPressManager
  * @license GPL-2.0-or-later
@@ -93,4 +94,7 @@ cpm_store()->set( 'last_check', array( 'time' => time(), 'sites' => count( cpm_s
 if ( $lines ) {
 	echo implode( PHP_EOL, $lines ), PHP_EOL;
 	cpm_send_alerts( $lines );
+} elseif ( getenv( 'CPM_DOCKER' ) ) {
+	$count = count( cpm_sites() );
+	echo $count, 1 === $count ? ' site' : ' sites', ' checked, no alerts.', PHP_EOL;
 } 
