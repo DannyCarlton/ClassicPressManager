@@ -54,10 +54,12 @@ function cpm_flash( $type, $text, array $log = array() ) {
 }
 
 function cpm_redirect() {
-	// Keep the site being viewed (?site=ID), so a form sent from it comes back to it.
+	// Keep the page being viewed (?site=ID or ?view=NAME), so a form sent from it comes back to it.
 	$to = strtok( $_SERVER['REQUEST_URI'], '?' );
 	if ( isset( $_GET['site'] ) && is_string( $_GET['site'] ) && '' !== $_GET['site'] ) {
 		$to .= '?site=' . rawurlencode( $_GET['site'] );
+	} elseif ( isset( $_GET['view'] ) && is_string( $_GET['view'] ) && preg_match( '/^[a-z]+$/', $_GET['view'] ) ) {
+		$to .= '?view=' . $_GET['view'];
 	}
 	header( 'Location: ' . $to );
 	exit;
@@ -362,6 +364,7 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				} catch ( Exception $e ) {
 					cpm_flash( 'bad', 'Saved the site, but the first check failed: ' . $e->getMessage() );
 				}
+				$_GET = array( 'site' => $id ); // show the new site's own page next
 				break;
 
 			case 'remove':
@@ -664,35 +667,24 @@ foreach ( $sites as $id => $s ) {
 $selected = ( isset( $_GET['site'] ) && is_string( $_GET['site'] ) && isset( $sites[ $_GET['site'] ] ) ) ? $_GET['site'] : '';
 $page_url = strtok( $_SERVER['REQUEST_URI'], '?' );
 
-cpm_page_start( 'Sites', array( 'shell' => true, 'alerts' => $count['alerts'], 'versions' => $versions, 'site_nav' => $site_nav, 'selected' => $selected, 'page_url' => $page_url ) );
+// The main column shows one page at a time: the sites (all of them, or one with ?site=ID),
+// or a manager page (?view=where, add, protection or log). Everything is printed; the pages
+// not shown are hidden, so the menu can switch between them without reloading.
+$views = array(
+	'sites'      => array( 'Sites', 'shield' ),
+	'where'      => array( 'Where this manager runs', 'server' ),
+	'add'        => array( 'Add a site', 'add' ),
+	'protection' => array( 'Protection settings', 'shield' ),
+	'log'        => array( 'Manager log', 'log' ),
+);
+$view = ( ! $selected && isset( $_GET['view'] ) && is_string( $_GET['view'] ) && isset( $views[ $_GET['view'] ] ) ) ? $_GET['view'] : 'sites';
+if ( ! $sites && ! isset( $_GET['view'] ) ) {
+	$view = 'add'; // nothing to list yet
+}
+$hide = function ( $v ) use ( $view ) {
+	return $v === $view ? '' : ' hidden';
+};
 ?>
-<div class="crumbs"><a href="./">ClassicPress Manager</a> / Sites</div>
-<div class="page-head">
-	<h1><span class="title-icon"><?php echo cpm_icon( 'shield' ); ?></span>Sites</h1>
-	<div class="chips">
-		<span class="chip"><?php echo count( $sites ); ?> site<?php echo 1 === count( $sites ) ? '' : 's'; ?></span>
-		<span class="chip <?php echo $count['ClassicPress'] ? 'good' : ''; ?>"><?php echo $count['ClassicPress']; ?> ClassicPress</span>
-		<span class="chip <?php echo $count['WordPress'] ? 'bad' : ''; ?>"><?php echo $count['WordPress']; ?> WordPress</span>
-		<span class="chip"><?php echo $count['locked']; ?> locked</span>
-		<?php if ( $count['down'] ) : ?><span class="chip bad"><?php echo $count['down']; ?> not working</span><?php endif; ?>
-		<?php if ( $count['alerts'] ) : ?><span class="chip bad"><?php echo $count['alerts']; ?> alert<?php echo 1 === $count['alerts'] ? '' : 's'; ?></span><?php endif; ?>
-	</div>
-</div>
-
-<?php foreach ( $flash as $f ) :
-	$bad = 'bad' === $f['type'];
-	?>
-	<div class="flash notice <?php echo h( $f['type'] ); ?>" role="<?php echo $bad ? 'alert' : 'status'; ?>">
-		<span class="flash-ico" aria-hidden="true"><?php if ( $bad ) : ?><svg viewBox="0 0 16 16"><path d="M8 4.2v4.6" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="8" cy="11.6" r="1.15" fill="#fff"/></svg><?php else : ?><svg viewBox="0 0 16 16"><path d="M4.4 8.3l2.4 2.4 4.8-5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><?php endif; ?></span>
-		<div class="flash-body">
-			<p><?php echo h( $f['text'] ); ?></p>
-			<?php if ( $f['log'] ) : ?><ul><?php foreach ( $f['log'] as $line ) : ?><li><?php echo h( $line ); ?></li><?php endforeach; ?></ul><?php endif; ?>
-		</div>
-		<button type="button" class="flash-x" aria-label="Dismiss this notice" title="Dismiss"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
-	</div>
-<?php endforeach; ?>
-
-
 <?php
 $net        = cpm_network();
 $docker     = cpm_in_docker();
@@ -720,13 +712,68 @@ $net_label  = 'unset' === $net['type'] ? '' : ( $is_local ? 'private network (ho
 $where_text = $docker ? 'Docker container' . ( $net_label ? ', ' . $net_label : '' ) : $net_label;
 ?>
 <?php
+// The Where page holds warnings that used to open its panel; now the menu item shows a mark.
+$where_warn = ! $check_ok || 'unset' === $net['type'] || ( ! $is_local && ! $https );
+$settings   = cpm_settings();
+
+cpm_page_start( $views[ $view ][0], array( 'shell' => true, 'alerts' => $count['alerts'], 'versions' => $versions, 'site_nav' => $site_nav, 'selected' => $selected, 'page_url' => $page_url, 'view' => $view, 'where_warn' => $where_warn ) );
+?>
+<div class="view" data-view="sites" data-title="Sites"<?php echo $hide( 'sites' ); ?>>
+<div class="crumbs"><a href="./">ClassicPress Manager</a> / Sites</div>
+<div class="page-head">
+	<h1><span class="title-icon"><?php echo cpm_icon( 'shield' ); ?></span>Sites</h1>
+	<div class="chips">
+		<span class="chip"><?php echo count( $sites ); ?> site<?php echo 1 === count( $sites ) ? '' : 's'; ?></span>
+		<span class="chip <?php echo $count['ClassicPress'] ? 'good' : ''; ?>"><?php echo $count['ClassicPress']; ?> ClassicPress</span>
+		<span class="chip <?php echo $count['WordPress'] ? 'bad' : ''; ?>"><?php echo $count['WordPress']; ?> WordPress</span>
+		<span class="chip"><?php echo $count['locked']; ?> locked</span>
+		<?php if ( $count['down'] ) : ?><span class="chip bad"><?php echo $count['down']; ?> not working</span><?php endif; ?>
+		<?php if ( $count['alerts'] ) : ?><span class="chip bad"><?php echo $count['alerts']; ?> alert<?php echo 1 === $count['alerts'] ? '' : 's'; ?></span><?php endif; ?>
+	</div>
+</div>
+</div>
+<?php foreach ( $views as $v => $vinfo ) :
+	if ( 'sites' === $v ) {
+		continue;
+	}
+	?>
+<div class="view" data-view="<?php echo h( $v ); ?>" data-title="<?php echo h( $vinfo[0] ); ?>"<?php echo $hide( $v ); ?>>
+	<div class="crumbs"><a href="./">ClassicPress Manager</a> / <?php echo h( $vinfo[0] ); ?></div>
+	<div class="page-head">
+		<h1><span class="title-icon"><?php echo cpm_icon( $vinfo[1] ); ?></span><?php echo h( $vinfo[0] ); ?></h1>
+		<div class="chips">
+		<?php if ( 'where' === $v ) : ?>
+			<?php if ( $where_text ) : ?><span class="chip"><?php echo h( $where_text ); ?></span><?php endif; ?>
+			<span class="chip <?php echo $check_ok ? 'good' : 'bad'; ?>">scheduled check <?php echo h( $check_text ); ?></span>
+		<?php elseif ( 'protection' === $v ) : ?>
+			<span class="chip">blocked plugins: <?php echo h( $settings['blocked_plugins'] ? implode( ', ', $settings['blocked_plugins'] ) : 'none' ); ?></span>
+			<span class="chip <?php echo $settings['auto_reconvert'] ? 'good' : ''; ?>">auto-convert back: <?php echo $settings['auto_reconvert'] ? 'on' : 'off'; ?></span>
+		<?php endif; ?>
+		</div>
+	</div>
+</div>
+<?php endforeach; ?>
+
+<?php foreach ( $flash as $f ) :
+	$bad = 'bad' === $f['type'];
+	?>
+	<div class="flash notice <?php echo h( $f['type'] ); ?>" role="<?php echo $bad ? 'alert' : 'status'; ?>">
+		<span class="flash-ico" aria-hidden="true"><?php if ( $bad ) : ?><svg viewBox="0 0 16 16"><path d="M8 4.2v4.6" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="8" cy="11.6" r="1.15" fill="#fff"/></svg><?php else : ?><svg viewBox="0 0 16 16"><path d="M4.4 8.3l2.4 2.4 4.8-5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><?php endif; ?></span>
+		<div class="flash-body">
+			<p><?php echo h( $f['text'] ); ?></p>
+			<?php if ( $f['log'] ) : ?><ul><?php foreach ( $f['log'] as $line ) : ?><li><?php echo h( $line ); ?></li><?php endforeach; ?></ul><?php endif; ?>
+		</div>
+		<button type="button" class="flash-x" aria-label="Dismiss this notice" title="Dismiss"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+	</div>
+<?php endforeach; ?>
+
+
+<?php
 // The panels below (where, add a site, protection) are printed after the sites table,
 // so the table comes first on the page.
 ob_start();
 ?>
-<details class="card where" id="where" data-fold="panel-where" <?php echo ( ! $check_ok || ( ! $is_local && ! $https ) ) ? 'open' : ''; ?>>
-	<summary><b>Where this manager runs</b> <span class="muted small">· <?php echo h( $where_text ); ?> ·</span>
-		<span class="small <?php echo $check_ok ? 'good' : 'bad'; ?>">scheduled check <?php echo h( $check_text ); ?></span></summary>
+<section class="card where view" id="where" data-view="where"<?php echo $hide( 'where' ); ?>>
 	<?php if ( $docker ) : ?>
 		<p class="small muted">This manager runs in a Docker container. The address it sees for itself<?php echo ! empty( $_SERVER['SERVER_ADDR'] ) ? ' (' . h( $_SERVER['SERVER_ADDR'] ) . ')' : ''; ?> is the container's own, so it says nothing about where the computer running Docker is.<?php echo 'unset' !== $net['type'] ? ' Private network or public server: ' . h( $net['why'] ) . '.' : ''; ?></p>
 		<?php if ( 'unset' === $net['type'] ) : ?>
@@ -818,10 +865,9 @@ ob_start();
 			<li>config.php is in the volume. To edit it, copy it out with docker compose cp (see the README, "Running in Docker").</li>
 		</ul>
 	<?php endif; ?>
-</details>
+</section>
 
-<details class="card" id="add" data-fold="panel-add" <?php echo $sites ? '' : 'open'; ?>>
-	<summary><b>Add a site</b></summary>
+<section class="card view" id="add" data-view="add"<?php echo $hide( 'add' ); ?>>
 	<ol>
 		<li><a href="?download=agent">Download the agent plugin</a> and install it on the site (Plugins &gt; Add New &gt; Upload Plugin), then activate it.</li>
 		<li>On the site, open <b>Tools &gt; ClassicPress Guard</b> and copy the connection key.</li>
@@ -832,11 +878,9 @@ ob_start();
 		<textarea name="connection" rows="3" class="mono" placeholder="cpga1...." required></textarea>
 		<button class="btn primary" name="action" value="add">Add site</button>
 	</form>
-</details>
+</section>
 
-<?php $settings = cpm_settings(); ?>
-<details class="card" id="protection" data-fold="panel-protection">
-	<summary><b>Protection settings</b> <span class="muted small">· blocked plugins: <?php echo h( $settings['blocked_plugins'] ? implode( ', ', $settings['blocked_plugins'] ) : 'none' ); ?> · auto-convert back: <?php echo $settings['auto_reconvert'] ? 'on' : 'off'; ?></span></summary>
+<section class="card view" id="protection" data-view="protection"<?php echo $hide( 'protection' ); ?>>
 	<form method="post">
 		<input type="hidden" name="csrf" value="<?php echo h( $csrf ); ?>">
 		<label>Blocked plugins (folder names in wp-content/plugins, one per line)
@@ -847,12 +891,12 @@ ob_start();
 			<b>Auto-convert back</b>: when the scheduled check finds a locked site turned into WordPress, convert it back to ClassicPress right away (backup first; at most one try per site per hour).</label>
 		<button class="btn primary" name="action" value="settings">Save and send to all sites</button>
 	</form>
-</details>
+</section>
 
 <?php $cpm_panels = ob_get_clean(); ?>
 
 <?php if ( $sites ) : ?>
-<section class="card table-card<?php echo $selected ? ' one-site' : ''; ?>" id="sites">
+<section class="card table-card view<?php echo $selected ? ' one-site' : ''; ?>" id="sites" data-view="sites"<?php echo $hide( 'sites' ); ?>>
 <div class="panel-hdr"><h2 class="all-only">Sites</h2><a class="one-only back-all" href="<?php echo h( $page_url ); ?>" data-site="">&larr; All sites</a><span class="muted small all-only">Click a site's name (here or in the menu) to see its details. Type in the search box above (or press /) to filter.<?php echo count( $sites ) > 1 ? ' Drag a site by its grip to move it.' : ''; ?></span>
 	<span id="order-state" class="small" role="status"></span>
 	<?php if ( count( $sites ) > 1 ) : ?>
@@ -1327,14 +1371,17 @@ ob_start();
 </table>
 </div>
 </section>
+<?php else : ?>
+<section class="card view" data-view="sites"<?php echo $hide( 'sites' ); ?>>
+	<p>No sites yet. <a href="?view=add" data-view-link="add">Add a site</a> to start.</p>
+</section>
 <?php endif; ?>
 
 <?php echo $cpm_panels; ?>
 
-<details class="card" id="log" data-fold="panel-log">
-	<summary><b>Manager log</b></summary>
-	<pre class="log"><?php echo h( implode( "\n", cpm_log_tail( 60 ) ) ); ?></pre>
-</details>
+<section class="card view" id="log" data-view="log"<?php echo $hide( 'log' ); ?>>
+	<pre class="log"><?php echo h( implode( "\n", cpm_log_tail( 200 ) ) ); ?></pre>
+</section>
 
 <p class="muted small foot">ClassicPress Manager <?php echo h( CPM_VERSION ); ?> by <a href="https://dannycarlton.com" target="_blank" rel="noopener">Danny Carlton</a> · <a href="https://github.com/DannyCarlton/ClassicPressManager" target="_blank" rel="noopener">GitHub</a> · GPL-2.0-or-later</p>
 <?php
@@ -1700,6 +1747,8 @@ form.inline{display:inline}
 .flash p{margin:0}
 .flash ul{margin:6px 0 0;padding-left:20px;font-size:13px}
 p.flash{margin:0 0 12px}
+[hidden]{display:none !important}
+#log pre.log{max-height:calc(100vh - 280px);margin:0}
 pre.log{max-height:300px;overflow:auto;background:#f7f5f9;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px;white-space:pre-wrap}
 .where-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0 18px}
 .where-grid ul{padding-left:18px;margin:4px 0}
@@ -1733,7 +1782,8 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 		$attn_tx = array( 'not working or not reachable', 'needs attention', 'updates waiting', 'fine' );
 		?>
 		<div class="section">Sites</div>
-		<a class="item site-all<?php echo '' === $nav_sel ? ' active' : ''; ?>" href="<?php echo h( $nav_url ); ?>" data-site="" title="All sites"><?php echo cpm_icon( 'sites' ); ?><span class="label">All sites</span><?php if ( ! empty( $opts['alerts'] ) ) : ?><span class="count" title="Alerts"><?php echo (int) $opts['alerts']; ?></span><?php endif; ?></a>
+		<?php $nav_view = isset( $opts['view'] ) ? (string) $opts['view'] : 'sites'; ?>
+		<a class="item site-all<?php echo ( '' === $nav_sel && 'sites' === $nav_view ) ? ' active' : ''; ?>" href="<?php echo h( $nav_url ); ?>" data-site="" title="All sites"><?php echo cpm_icon( 'sites' ); ?><span class="label">All sites</span><?php if ( ! empty( $opts['alerts'] ) ) : ?><span class="count" title="Alerts"><?php echo (int) $opts['alerts']; ?></span><?php endif; ?></a>
 		<?php if ( isset( $opts['site_nav'] ) ) : ?>
 			<div class="site-nav" id="site-nav">
 			<?php foreach ( $opts['site_nav'] as $n ) :
@@ -1749,10 +1799,17 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 			</div>
 		<?php endif; ?>
 		<div class="section">Manager</div>
-		<a class="item" href="#where" title="Where this manager runs"><?php echo cpm_icon( 'server' ); ?><span class="label">Where this runs</span></a>
-		<a class="item" href="#add" title="Add a site"><?php echo cpm_icon( 'add' ); ?><span class="label">Add a site</span></a>
-		<a class="item" href="#protection" title="Protection settings"><?php echo cpm_icon( 'shield' ); ?><span class="label">Protection settings</span></a>
-		<a class="item" href="#log" title="Manager log"><?php echo cpm_icon( 'log' ); ?><span class="label">Manager log</span></a>
+		<?php
+		$nav_items = array(
+			'where'      => array( 'server', 'Where this runs', 'Where this manager runs' ),
+			'add'        => array( 'add', 'Add a site', 'Add a site' ),
+			'protection' => array( 'shield', 'Protection settings', 'Protection settings' ),
+			'log'        => array( 'log', 'Manager log', 'Manager log' ),
+		);
+		foreach ( $nav_items as $nv => $ni ) :
+			?>
+			<a class="item<?php echo $nv === $nav_view ? ' active' : ''; ?>" href="?view=<?php echo h( $nv ); ?>" data-view-link="<?php echo h( $nv ); ?>" title="<?php echo h( $ni[2] ); ?>"<?php echo $nv === $nav_view ? ' aria-current="page"' : ''; ?>><?php echo cpm_icon( $ni[0] ); ?><span class="label"><?php echo h( $ni[1] ); ?></span><?php if ( 'where' === $nv && ! empty( $opts['where_warn'] ) ) : ?><span class="count" title="Needs attention">!</span><?php endif; ?></a>
+		<?php endforeach; ?>
 	</nav>
 	<?php if ( ! empty( $opts['versions'] ) ) :
 		$v   = $opts['versions'];
@@ -1871,32 +1928,49 @@ function cpm_page_end() {
 			try { localStorage.setItem(key, d.open ? 'open' : 'closed'); } catch (e) {}
 		});
 	});
-	// Menu links open their panel and scroll to it without putting #name in the address.
-	// (A #name left in the address went along with every form sent from the page, so
-	// each reload jumped back to that panel.)
-	var clearHash = function () {
-		if (location.hash) { history.replaceState(null, '', location.pathname + location.search); }
-	};
-	var showPanel = function (target) {
-		if (target.tagName === 'DETAILS') { target.open = true; }
-		target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-	};
-	document.querySelectorAll('.side a[href^="#"]').forEach(function (a) {
-		a.addEventListener('click', function (e) {
-			var target = document.querySelector(a.getAttribute('href'));
-			body.classList.remove('side-open');
-			if (!target) { return; }
-			e.preventDefault();
-			showPanel(target);
-			clearHash();
+	// One page at a time in the main column: the sites (all of them, or one), or a manager
+	// page (?view=where, add, protection or log). The menu switches pages without reloading;
+	// the address keeps the page, so reloads, forms and Back stay on it.
+	var shown = document.querySelector('main .view:not([hidden])');
+	var current = shown ? shown.getAttribute('data-view') : 'sites';
+	var setView = function (v) {
+		var title = '';
+		document.querySelectorAll('main .view').forEach(function (el) {
+			var on = el.getAttribute('data-view') === v;
+			el.hidden = !on;
+			if (on && el.getAttribute('data-title')) { title = el.getAttribute('data-title'); }
 		});
+		document.querySelectorAll('.side a[data-view-link]').forEach(function (a) {
+			var on = a.getAttribute('data-view-link') === v;
+			a.classList.toggle('active', on);
+			if (on) { a.setAttribute('aria-current', 'page'); } else { a.removeAttribute('aria-current'); }
+		});
+		if (title) { document.title = title + ' · ClassicPress Manager'; }
+		current = v;
+	};
+	var showView = function (v, push) {
+		setView(v);
+		document.querySelectorAll('.side [data-site]').forEach(function (a) {
+			a.classList.remove('active');
+			a.removeAttribute('aria-current');
+		});
+		if (push) { history.pushState({ view: v }, '', location.pathname + '?view=' + encodeURIComponent(v)); }
+		window.scrollTo(0, 0);
+	};
+	document.addEventListener('click', function (e) {
+		var a = e.target.closest ? e.target.closest('a[data-view-link]') : null;
+		if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) { return; }
+		e.preventDefault();
+		body.classList.remove('side-open');
+		showView(a.getAttribute('data-view-link'), true);
 	});
-	// Opened with #name in the address (a bookmark): show that panel once, then drop the #name.
-	if (location.hash) {
-		var start = null;
-		try { start = document.querySelector(location.hash); } catch (e) {}
-		if (start && start.tagName === 'DETAILS') { start.open = true; }
-		clearHash();
+	// Bookmarks from before 1.3.3 end in #where, #add, #protection or #log: open that page.
+	if (/^#(where|add|protection|log)$/.test(location.hash)) {
+		var hv = location.hash.slice(1);
+		history.replaceState(null, '', location.pathname + '?view=' + hv);
+		showView(hv, false);
+	} else if (location.hash) {
+		history.replaceState(null, '', location.pathname + location.search);
 	}
 	// Dismiss a notice.
 	document.addEventListener('click', function (e) {
@@ -1923,6 +1997,7 @@ function cpm_page_end() {
 	var sitesCard = document.getElementById('sites');
 	var siteNav = document.getElementById('site-nav');
 	var showSite = function (id, push) {
+		setView('sites');
 		if (!sitesCard) { return; }
 		var found = false;
 		sitesCard.querySelectorAll('tbody.site-group').forEach(function (g) {
@@ -1952,12 +2027,13 @@ function cpm_page_end() {
 	});
 	window.addEventListener('popstate', function () {
 		var m = /[?&]site=([^&]*)/.exec(location.search);
-		showSite(m ? decodeURIComponent(m[1]) : '', false);
+		var w = /[?&]view=([a-z]+)/.exec(location.search);
+		if (w && !m) { showView(w[1], false); } else { showSite(m ? decodeURIComponent(m[1]) : '', false); }
 	});
 	// Searching goes back to the list and filters the menu's sites too.
 	q.addEventListener('input', function () {
 		var v = q.value.toLowerCase().trim();
-		if (v && sitesCard && sitesCard.classList.contains('one-site')) { showSite('', true); }
+		if (v && (current !== 'sites' || (sitesCard && sitesCard.classList.contains('one-site')))) { showSite('', true); }
 		if (!siteNav) { return; }
 		var any = false;
 		siteNav.querySelectorAll('.site-link').forEach(function (a) {
