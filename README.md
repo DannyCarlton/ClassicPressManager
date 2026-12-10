@@ -249,6 +249,6 @@ Deleting the plugin from the Plugins screen removes the guard, the wp-config.php
 
 GPL-2.0-or-later, like WordPress and ClassicPress. See `LICENSE`.
 
-The logo (`logo.svg`, a hand holding a quill) and the page design are original work under the same license. ClassicPress Manager is an independent project, not made by the ClassicPress team; it uses ClassicPress's brand colors but not the ClassicPress feather or logo, which ClassicPress doesn't allow third parties to use.
+The page design is original work under the same license. The logo (`logo.svg`, a hand holding a quill) began as an image made with Google Gemini and was traced to vector for this project. ClassicPress Manager is an independent project, not made by the ClassicPress team; it uses ClassicPress's brand colors but not the ClassicPress feather or logo, which ClassicPress doesn't allow third parties to use.
 
 By [Danny Carlton](https://dannycarlton.com).
