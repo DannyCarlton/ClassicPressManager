@@ -31,7 +31,7 @@ services:
       CPM_BEHIND_PROXY: "0"
       # Where the computer running Docker is: "local" (at home or in an office) or "public"
       # (a server on the internet). The manager can't tell from inside the container; this
-      # chooses the advice its "Where this manager runs" panel shows. Empty: the panel asks.
+      # chooses the advice its "Where this manager runs" page shows. Empty: the page asks.
       CPM_NETWORK: ""
 
 volumes:

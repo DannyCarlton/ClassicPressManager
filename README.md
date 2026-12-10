@@ -90,7 +90,7 @@ A tool running as root on the server can still replace core files; nothing insid
 
 ## Where to run the manager
 
-The manager only ever starts connections to your sites, so it can run on a computer at home or in an office, or on a public web server. The page's **Where this manager runs** panel works out which one it's on (override with `'network'` in `config.php`, or `CPM_NETWORK` in Docker) and lists what that means.
+The manager only ever starts connections to your sites, so it can run on a computer at home or in an office, or on a public web server. The manager's **Where this manager runs** page works out which one it's on (override with `'network'` in `config.php`, or `CPM_NETWORK` in Docker) and lists what that means.
 
 | | Private network (home/office computer) | Public server |
 |---|---|---|
@@ -139,7 +139,7 @@ docker compose up -d
 
 with the `docker-compose.yml` from this repository (it's short; copy it anywhere). Then open http://localhost:8080/ and run setup. Setup's **Data folder** is fixed to `/var/www/html/data`: that's the volume, and setup's `config.php` goes into it too. SQLite or Files storage needs nothing else; for MariaDB/MySQL, point setup at your database server.
 
-Set `CPM_NETWORK` in the compose file to `"local"` (a computer at home or in an office) or `"public"` (a server on the internet). Inside a container the manager can't see where the computer running Docker is, so the **Where this manager runs** panel asks until this is set.
+Set `CPM_NETWORK` in the compose file to `"local"` (a computer at home or in an office) or `"public"` (a server on the internet). Inside a container the manager can't see where the computer running Docker is, so the **Where this manager runs** page asks until this is set.
 
 * **Updating:** `docker compose pull`, then `docker compose up -d`. The menu still says when a new release is out, but the **Update** button is replaced by a note, since files changed inside a container are lost when it's recreated. Your settings and sites stay in the volume.
 * **Scheduled check:** runs every 15 minutes inside the container (`CPM_CHECK_MINUTES` in the compose file; `0` turns it off). Its alerts show on the page and in `docker compose logs`, which also gets one line per run when there are none (for example `3 sites checked, no alerts.`), so you can see the check is alive. The container's own health check is left out of the access log. Email alerts (`alert_email`) don't work in the container yet: PHP's mail() has no mail program to hand messages to there.

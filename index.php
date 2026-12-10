@@ -777,7 +777,7 @@ ob_start();
 	<?php if ( $docker ) : ?>
 		<p class="small muted">This manager runs in a Docker container. The address it sees for itself<?php echo ! empty( $_SERVER['SERVER_ADDR'] ) ? ' (' . h( $_SERVER['SERVER_ADDR'] ) . ')' : ''; ?> is the container's own, so it says nothing about where the computer running Docker is.<?php echo 'unset' !== $net['type'] ? ' Private network or public server: ' . h( $net['why'] ) . '.' : ''; ?></p>
 		<?php if ( 'unset' === $net['type'] ) : ?>
-			<p class="small"><b>Say where the computer running Docker is.</b> In docker-compose.yml, under environment, set CPM_NETWORK to "local" (a computer at home or in an office) or "public" (a server on the internet), then run docker compose up -d. Until then this panel can't show which advice applies.</p>
+			<p class="small"><b>Say where the computer running Docker is.</b> In docker-compose.yml, under environment, set CPM_NETWORK to "local" (a computer at home or in an office) or "public" (a server on the internet), then run docker compose up -d. Until then this page can't show which advice applies.</p>
 		<?php endif; ?>
 		<?php if ( 0 === $docker_min ) : ?>
 			<p class="small bad">The container's scheduled check is turned off (CPM_CHECK_MINUTES is 0 in docker-compose.yml), so nothing watches your sites between visits to this page. Set it to "15" and run docker compose up -d.</p>
@@ -808,7 +808,7 @@ ob_start();
 			<h4>Limited here</h4>
 			<ul class="small">
 				<li>Checks, alerts and Auto-convert back only happen while this computer is on and the scheduled check is running.</li>
-				<li>Sites can't contact this computer, so a problem is found at the next check (up to 15 minutes), not the moment it happens.</li>
+				<li>Sites can't contact this computer, so a problem is found at the next check (up to <?php echo ( $docker && $docker_min > 0 ) ? (int) $docker_min . ( 1 === $docker_min ? ' minute' : ' minutes' ) : '15 minutes'; ?>), not the moment it happens.</li>
 				<li>You can't open this page away from this network without a VPN or remote desktop.</li>
 				<li>Every command comes from your home address. If a host's firewall blocks it, the error shows on the site's row; ask the host to allow that address.</li>
 				<?php if ( $docker ) : ?>
