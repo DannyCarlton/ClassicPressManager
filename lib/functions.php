@@ -1,14 +1,14 @@
 <?php
 /**
- * ClassicPress Manager: shared functions for index.php and check.php.
+ * Classic Command: shared functions for index.php and check.php.
  *
- * @package ClassicPressManager
+ * @package ClassicCommand
  * @author  Danny Carlton <https://dannycarlton.com>
  * @license GPL-2.0-or-later
- * @link    https://github.com/DannyCarlton/ClassicPressManager
+ * @link    https://github.com/DannyCarlton/ClassicCommand
  */
 
-define( 'CPM_VERSION', '1.3.3' );
+define( 'CPM_VERSION', '1.3.4' );
 define( 'CPM_ROOT', dirname( __DIR__ ) );
 define( 'DAY_SECONDS_CPM', 86400 );
 
@@ -41,7 +41,7 @@ function cpm_config_defaults() {
 		'alert_email'   => '',
 		'alert_from'    => '',
 		'network'       => 'auto',
-		'update_repo'   => 'DannyCarlton/ClassicPressManager',
+		'update_repo'   => 'DannyCarlton/ClassicCommand',
 	);
 }
 
@@ -558,11 +558,11 @@ function cpm_untrust_cert( $id, $why = 'stopped trusting its HTTPS certificate' 
  * Agents
  * -------------------------------------------------------------------- */
 
-/** Decode the key shown under Tools > ClassicPress Guard on a site. */
+/** Decode the key shown under Tools > Classic Command on a site. */
 function cpm_parse_connection( $text ) {
 	$text = trim( preg_replace( '/\s+/', '', (string) $text ) );
 	if ( 0 !== strpos( $text, 'cpga1.' ) ) {
-		throw new RuntimeException( 'That is not a ClassicPress Guard connection key (it should start with cpga1.).' );
+		throw new RuntimeException( 'That is not a Classic Command connection key (it should start with cpga1.).' );
 	}
 	$json = base64_decode( strtr( substr( $text, 6 ), '-_', '+/' ) );
 	$data = json_decode( (string) $json, true );
@@ -1705,5 +1705,5 @@ function cpm_send_alerts( array $lines ) {
 		return false;
 	}
 	$headers = cpm_config( 'alert_from' ) ? 'From: ' . cpm_config( 'alert_from' ) . "\r\n" : '';
-	return @mail( $to, 'ClassicPress Manager: ' . count( $lines ) . ' alert(s)', implode( "\n\n", $lines ), $headers );
+	return @mail( $to, 'Classic Command: ' . count( $lines ) . ' alert(s)', implode( "\n\n", $lines ), $headers );
 }

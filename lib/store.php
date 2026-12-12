@@ -1,6 +1,6 @@
 <?php
 /**
- * ClassicPress Manager: storage. Three interchangeable back ends:
+ * Classic Command: storage. Three interchangeable back ends:
  *
  *   files  - JSON in .php files in the data folder (no database needed)
  *   sqlite - one SQLite file in the data folder (needs PHP's pdo_sqlite)
@@ -9,7 +9,7 @@
  * Every back end stores the same three things: sites (one record per site),
  * named values (the cached release), and the manager log.
  *
- * @package ClassicPressManager
+ * @package ClassicCommand
  * @license GPL-2.0-or-later
  */
 

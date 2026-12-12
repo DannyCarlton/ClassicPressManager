@@ -1,12 +1,12 @@
 <?php
 /**
- * ClassicPress Manager: one page for every WordPress / ClassicPress site
- * running the ClassicPress Guard Agent.
+ * Classic Command: one page for every WordPress / ClassicPress site
+ * running the Classic Command Agent.
  *
- * @package ClassicPressManager
+ * @package ClassicCommand
  * @author  Danny Carlton <https://dannycarlton.com>
  * @license GPL-2.0-or-later
- * @link    https://github.com/DannyCarlton/ClassicPressManager
+ * @link    https://github.com/DannyCarlton/ClassicCommand
  */
 
 require __DIR__ . '/lib/functions.php';
@@ -156,7 +156,7 @@ if ( ! cpm_config( 'configured' ) ) {
 			}
 			$store->log( 'Setup finished: storage ' . $cfg['storage'] . ( $copied ? ", copied $copied site(s) from the data files" : '' ) );
 
-			$php = "<?php\n// ClassicPress Manager settings, written by the setup screen on " . date( 'Y-m-d H:i' ) . ".\n"
+			$php = "<?php\n// Classic Command settings, written by the setup screen on " . date( 'Y-m-d H:i' ) . ".\n"
 				. "// See config.sample.php for what each setting does. Rename this file to run setup again.\n"
 				. 'return ' . var_export( $cfg, true ) . ";\n";
 			if ( false === @file_put_contents( CPM_ROOT . '/config.php', $php ) ) {
@@ -174,7 +174,7 @@ if ( ! cpm_config( 'configured' ) ) {
 	cpm_page_start( 'Set up' );
 	?>
 	<form method="post" class="card setup" autocomplete="off">
-		<h2>Set up ClassicPress Manager</h2>
+		<h2>Set up Classic Command</h2>
 		<?php if ( $err ) : ?><p class="flash bad"><?php echo h( $err ); ?></p><?php endif; ?>
 		<?php if ( $manual ) : ?>
 			<div class="flash bad">
@@ -530,8 +530,8 @@ if ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 				try {
 					$mr   = cpm_manager_release( true );
 					$msg .= ' ' . ( cpm_manager_update_available( $mr )
-						? 'ClassicPress Manager ' . $mr['version'] . ' is available (this is ' . CPM_VERSION . ').'
-						: ( $mr['version'] ? 'ClassicPress Manager ' . CPM_VERSION . ' is up to date.' : 'No ClassicPress Manager release is published on GitHub yet.' ) );
+						? 'Classic Command ' . $mr['version'] . ' is available (this is ' . CPM_VERSION . ').'
+						: ( $mr['version'] ? 'Classic Command ' . CPM_VERSION . ' is up to date.' : 'No Classic Command release is published on GitHub yet.' ) );
 				} catch ( Exception $e ) {
 					$msg .= ' ' . $e->getMessage();
 				}
@@ -719,7 +719,7 @@ $settings   = cpm_settings();
 cpm_page_start( $views[ $view ][0], array( 'shell' => true, 'alerts' => $count['alerts'], 'versions' => $versions, 'site_nav' => $site_nav, 'selected' => $selected, 'page_url' => $page_url, 'view' => $view, 'where_warn' => $where_warn ) );
 ?>
 <div class="view" data-view="sites" data-title="Sites"<?php echo $hide( 'sites' ); ?>>
-<div class="crumbs"><a href="./">ClassicPress Manager</a> / Sites</div>
+<div class="crumbs"><a href="./">Classic Command</a> / Sites</div>
 <div class="page-head">
 	<h1><span class="title-icon"><?php echo cpm_icon( 'shield' ); ?></span>Sites</h1>
 	<div class="chips">
@@ -738,7 +738,7 @@ cpm_page_start( $views[ $view ][0], array( 'shell' => true, 'alerts' => $count['
 	}
 	?>
 <div class="view" data-view="<?php echo h( $v ); ?>" data-title="<?php echo h( $vinfo[0] ); ?>"<?php echo $hide( $v ); ?>>
-	<div class="crumbs"><a href="./">ClassicPress Manager</a> / <?php echo h( $vinfo[0] ); ?></div>
+	<div class="crumbs"><a href="./">Classic Command</a> / <?php echo h( $vinfo[0] ); ?></div>
 	<div class="page-head">
 		<h1><span class="title-icon"><?php echo cpm_icon( $vinfo[1] ); ?></span><?php echo h( $vinfo[0] ); ?></h1>
 		<div class="chips">
@@ -870,7 +870,7 @@ ob_start();
 <section class="card view" id="add" data-view="add"<?php echo $hide( 'add' ); ?>>
 	<ol>
 		<li><a href="?download=agent">Download the agent plugin</a> and install it on the site (Plugins &gt; Add New &gt; Upload Plugin), then activate it.</li>
-		<li>On the site, open <b>Tools &gt; ClassicPress Guard</b> and copy the connection key.</li>
+		<li>On the site, open <b>Tools &gt; Classic Command</b> and copy the connection key.</li>
 		<li>Paste it here.</li>
 	</ol>
 	<form method="post">
@@ -1383,7 +1383,7 @@ ob_start();
 	<pre class="log"><?php echo h( implode( "\n", cpm_log_tail( 200 ) ) ); ?></pre>
 </section>
 
-<p class="muted small foot">ClassicPress Manager <?php echo h( CPM_VERSION ); ?> by <a href="https://dannycarlton.com" target="_blank" rel="noopener">Danny Carlton</a> · <a href="https://github.com/DannyCarlton/ClassicPressManager" target="_blank" rel="noopener">GitHub</a> · GPL-2.0-or-later</p>
+<p class="muted small foot">Classic Command <?php echo h( CPM_VERSION ); ?> by <a href="https://dannycarlton.com" target="_blank" rel="noopener">Danny Carlton</a> · <a href="https://github.com/DannyCarlton/ClassicCommand" target="_blank" rel="noopener">GitHub</a> · GPL-2.0-or-later<br>An independent project: not made, endorsed or supported by ClassicPress.</p>
 <?php
 cpm_page_end();
 
@@ -1423,7 +1423,7 @@ function cpm_logo() {
 	static $svg = null;
 	if ( null === $svg ) {
 		$svg = preg_replace( '/<!--.*?-->\s*/s', '', (string) @file_get_contents( CPM_ROOT . '/logo.svg' ) );
-		$svg = str_replace( 'role="img" aria-label="ClassicPress Manager"', 'aria-hidden="true"', $svg );
+		$svg = str_replace( 'role="img" aria-label="Classic Command"', 'aria-hidden="true"', $svg );
 		if ( false === strpos( $svg, '<svg' ) ) {
 			$svg = cpm_icon( 'mark' );
 		}
@@ -1442,7 +1442,7 @@ function cpm_page_start( $title, array $opts = array() ) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title><?php echo h( $title ); ?> · ClassicPress Manager</title>
+<title><?php echo h( $title ); ?> · Classic Command</title>
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <link rel="preconnect" href="https://fonts.bunny.net">
 <link rel="stylesheet" href="https://fonts.bunny.net/css?family=poppins:400,500,600&amp;display=swap">
@@ -1796,7 +1796,7 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 <body class="shell">
 <script>try{if(localStorage.getItem('cpm-side-mini')==='1'){document.body.classList.add('side-mini');}}catch(e){}</script>
 <aside class="side" aria-label="Menu">
-	<a class="brand" href="./"><span class="mark"><?php echo cpm_logo(); ?></span><span class="name">ClassicPress Manager</span></a>
+	<a class="brand" href="./"><span class="mark"><?php echo cpm_logo(); ?></span><span class="name">Classic Command</span></a>
 	<?php // Only the list of sites scrolls; the rest of the menu stays put. ?>
 	<nav class="side-sites" aria-label="Sites">
 		<?php
@@ -1865,7 +1865,7 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 				<?php elseif ( ! $v['m_block'] && ( '' === $mr['zip'] || '' === $mr['sig'] ) ) : ?>
 					<div class="ver-note label">That release has no signed package attached, so it can&rsquo;t be installed from here.</div>
 				<?php elseif ( ! $v['m_block'] ) : ?>
-					<form method="post" class="js-job ver-form" data-action="manager_update" data-title="<?php echo h( 'Updating ClassicPress Manager to ' . $mr['version'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Update ClassicPress Manager from ' . CPM_VERSION . ' to ' . $mr['version'] . ( $tst ? ' (test release from ' . cpm_update_folder() . ')' : '' ) . "?\n\nThe download is checked against the release key this manager trusts and every PHP file is checked for errors before anything changes. The current files are backed up; config.php and the data folder aren't touched. If the new version doesn't load, the old one goes back. Afterwards, sites offer Update agent if the agent changed." ) ); ?>);">
+					<form method="post" class="js-job ver-form" data-action="manager_update" data-title="<?php echo h( 'Updating Classic Command to ' . $mr['version'] ); ?>" onsubmit="return confirm(<?php echo h( json_encode( 'Update Classic Command from ' . CPM_VERSION . ' to ' . $mr['version'] . ( $tst ? ' (test release from ' . cpm_update_folder() . ')' : '' ) . "?\n\nThe download is checked against the release key this manager trusts and every PHP file is checked for errors before anything changes. The current files are backed up; config.php and the data folder aren't touched. If the new version doesn't load, the old one goes back. Afterwards, sites offer Update agent if the agent changed." ) ); ?>);">
 						<input type="hidden" name="csrf" value="<?php echo h( $v['csrf'] ); ?>">
 						<input type="hidden" name="site" value="manager">
 						<button class="btn small primary" name="action" value="manager_update">Update to <?php echo h( $mr['version'] ); ?></button>
@@ -1896,7 +1896,7 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 	<div class="tools">
 		<div class="section">Tools</div>
 		<a class="item" href="?download=agent" title="Download agent plugin"><?php echo cpm_icon( 'download' ); ?><span class="label">Agent plugin</span></a>
-		<a class="item" href="https://github.com/DannyCarlton/ClassicPressManager#readme" target="_blank" rel="noopener" title="README on GitHub"><?php echo cpm_icon( 'help' ); ?><span class="label">Help (README)</span></a>
+		<a class="item" href="https://github.com/DannyCarlton/ClassicCommand#readme" target="_blank" rel="noopener" title="README on GitHub"><?php echo cpm_icon( 'help' ); ?><span class="label">Help (README)</span></a>
 		<a class="item" href="?logout=1" title="Log out"><?php echo cpm_icon( 'logout' ); ?><span class="label">Log out</span></a>
 	</div>
 </aside>
@@ -1911,7 +1911,7 @@ label.choice input{display:inline;width:auto;margin:0 8px 0 0;vertical-align:-2p
 	<main>
 <?php else : ?>
 <body class="plain">
-<div class="plain-brand"><?php echo cpm_logo(); ?>ClassicPress Manager</div>
+<div class="plain-brand"><?php echo cpm_logo(); ?>Classic Command</div>
 <?php endif; ?>
 <?php
 }
@@ -1971,7 +1971,7 @@ function cpm_page_end() {
 			a.classList.toggle('active', on);
 			if (on) { a.setAttribute('aria-current', 'page'); } else { a.removeAttribute('aria-current'); }
 		});
-		if (title) { document.title = title + ' · ClassicPress Manager'; }
+		if (title) { document.title = title + ' · Classic Command'; }
 		current = v;
 	};
 	var showView = function (v, push) {

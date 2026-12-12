@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: CPM test: breaks only after a core swap (TEST ONLY)
- * Description: Lets you check that ClassicPress Manager rolls back a conversion that breaks a working site. Never leave this on a real site.
+ * Description: Lets you check that Classic Command rolls back a conversion that breaks a working site. Never leave this on a real site.
  *
  * How it works: put an empty file named cpm-test-marker.txt in the site's wp-includes
  * folder and this file in wp-content/mu-plugins. While the marker is there, the site
@@ -15,7 +15,7 @@
  * action=install), expect "broke the site ... so it was put back". Then rename this
  * file to .off and convert again: it should finish normally.
  *
- * @package ClassicPressManager
+ * @package ClassicCommand
  * @license GPL-2.0-or-later
  */
 

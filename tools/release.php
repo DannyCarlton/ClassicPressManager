@@ -1,18 +1,19 @@
 <?php
 /**
- * ClassicPress Manager: make a signed release. Run from the command line on the
+ * Classic Command: make a signed release. Run from the command line on the
  * computer that holds your release key; never upload this key anywhere.
  *
  *   php tools/release.php keygen     Once: make a signing key. The private key goes in
  *                                    your user folder (.cpm-release.key); the public key
  *                                    is written to lib/release-key.php. Commit that file.
  *   php tools/release.php build      Zip the manager and sign the zip. Writes
- *                                    dist/classicpressmanager-<version>.zip and .zip.sig
+ *                                    dist/classiccommand-<version>.zip and .zip.sig
+ *                                    (classicpressmanager-<version>.zip up to 1.3.4)
  *   php tools/release.php verify F   Check a zip against lib/release-key.php.
  *
  * Testing an update without publishing anything:
  *   php tools/release.php test-install         Copy the manager (without git) to a folder
- *                                              next to it, ClassicPressManager-test, that
+ *                                              next to it, <this folder's name>-test, that
  *                                              uses your password, an empty data folder of
  *                                              its own, and takes releases from dist/.
  *   php tools/release.php build --as=1.3.0.1   A signed test release numbered 1.3.0.1;
@@ -30,7 +31,7 @@
  * offer it to their owners, check the signature with the public key they already
  * have, and install it only if it matches.
  *
- * @package ClassicPressManager
+ * @package ClassicCommand
  * @license GPL-2.0-or-later
  */
 
@@ -120,7 +121,7 @@ switch ( $cmd ) {
 		}
 		@chmod( $opt['key'], 0600 );
 		file_put_contents( $pub_file, "<?php\n"
-			. "// Public key of the ClassicPress Manager release signer. The manager installs an\n"
+			. "// Public key of the Classic Command release signer. The manager installs an\n"
 			. "// update from GitHub only if its signature matches this key. Made by\n"
 			. "// tools/release.php keygen on " . gmdate( 'Y-m-d' ) . ". Not a secret.\n"
 			. "return '" . base64_encode( $public ) . "';\n" );
@@ -187,7 +188,14 @@ switch ( $cmd ) {
 		if ( ! is_dir( $opt['out'] ) && ! mkdir( $opt['out'], 0755, true ) ) {
 			rel_fail( 'Could not create ' . $opt['out'] );
 		}
-		$zipfile = rtrim( $opt['out'], '/\\' ) . '/classicpressmanager-' . $ver . '.zip';
+		// The project was renamed from ClassicPress Manager. Managers up to 1.3.3 only install
+		// classicpressmanager-X.zip with a ClassicPressManager/ folder inside, so 1.3.4 (the
+		// release that teaches managers the new names) keeps the old ones; later releases use
+		// classiccommand-X.zip and ClassicCommand/. Both are accepted from 1.3.4 on.
+		$old_names = version_compare( $ver, '1.3.5', '<' );
+		$zipbase   = $old_names ? 'classicpressmanager' : 'classiccommand';
+		$zipfolder = $old_names ? 'ClassicPressManager/' : 'ClassicCommand/';
+		$zipfile   = rtrim( $opt['out'], '/\\' ) . '/' . $zipbase . '-' . $ver . '.zip';
 		@unlink( $zipfile );
 		$z = new ZipArchive();
 		if ( true !== $z->open( $zipfile, ZipArchive::CREATE ) ) {
@@ -195,9 +203,9 @@ switch ( $cmd ) {
 		}
 		foreach ( $keep as $rel ) {
 			if ( null !== $patched && 'lib/functions.php' === $rel ) {
-				$z->addFromString( 'ClassicPressManager/' . $rel, $patched );
+				$z->addFromString( $zipfolder . $rel, $patched );
 			} else {
-				$z->addFile( $root . '/' . $rel, 'ClassicPressManager/' . $rel );
+				$z->addFile( $root . '/' . $rel, $zipfolder . $rel );
 			}
 		}
 		$z->close();
@@ -209,7 +217,7 @@ switch ( $cmd ) {
 			echo "Next: open the test copy (see test-install) and click Update manager in the sidebar.\n";
 		} else {
 			echo "Next: on GitHub, create a release tagged v$ver and attach both files. With the GitHub CLI:\n";
-			echo "  gh release create v$ver \"$zipfile\" \"$zipfile.sig\" --title \"ClassicPress Manager $ver\" --notes \"...\"\n";
+			echo "  gh release create v$ver \"$zipfile\" \"$zipfile.sig\" --title \"Classic Command $ver\" --notes \"...\"\n";
 		}
 		exit( 0 );
 
@@ -241,7 +249,7 @@ switch ( $cmd ) {
 			$cfg['sqlite_file']   = '';
 			$cfg['db']            = array( 'host' => 'localhost', 'port' => '', 'name' => '', 'user' => '', 'pass' => '', 'prefix' => 'cpm_' );
 			$cfg['update_source'] = $root . '/dist';
-			file_put_contents( $dest . '/config.php', "<?php\n// TEST COPY of ClassicPress Manager, made by tools/release.php test-install on " . date( 'Y-m-d H:i' ) . ".\n"
+			file_put_contents( $dest . '/config.php', "<?php\n// TEST COPY of Classic Command, made by tools/release.php test-install on " . date( 'Y-m-d H:i' ) . ".\n"
 				. "// Same password as the real manager; its own empty data folder; takes releases from\n// " . $root . "/dist instead of GitHub (update_source).\n"
 				. 'return ' . var_export( $cfg, true ) . ";\n" );
 		}

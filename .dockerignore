@@ -12,3 +12,4 @@ dist
 *.sqlite-wal
 *.sqlite-shm
 ClassicPressManager-test
+ClassicCommand-test

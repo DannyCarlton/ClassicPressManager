@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: CPM test: language_attributes crash (TEST ONLY)
- * Description: Breaks a ClassicPress site on purpose, the same way the OG plugin by iWorks broke jacklewis.net on 2026-12-09, so you can check that ClassicPress Manager notices. Never leave this on a real site.
+ * Description: Breaks a ClassicPress site on purpose, the same way the OG plugin by iWorks broke jacklewis.net on 2026-12-09, so you can check that Classic Command notices. Never leave this on a real site.
  *
  * How it breaks: WordPress calls the language_attributes filter with two values
  * ($output, $doctype). ClassicPress 2 calls it with one. A callback registered for
@@ -13,7 +13,7 @@
  * To use: copy into a test site's wp-content/mu-plugins, click Check in the manager,
  * then rename it to .off (mu-plugins only loads .php files) and click Check again.
  *
- * @package ClassicPressManager
+ * @package ClassicCommand
  * @license GPL-2.0-or-later
  */
 

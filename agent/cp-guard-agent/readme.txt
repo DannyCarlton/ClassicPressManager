@@ -1,18 +1,18 @@
-=== ClassicPress Guard Agent ===
+=== Classic Command Agent ===
 Contributors: dannycarlton
 Tags: classicpress, security, updates, multisite management
 Requires PHP: 7.4
-Stable tag: 1.3.0
+Stable tag: 1.3.1
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Connects a WordPress or ClassicPress site to ClassicPress Manager so the manager can convert it to ClassicPress and lock its core files.
+Connects a WordPress or ClassicPress site to Classic Command so the manager can convert it to ClassicPress and lock its core files.
 
 == Description ==
 
 Some hosts (and some host-installed plugins) see ClassicPress as an old copy of WordPress and "update" it back to WordPress. This agent stops that.
 
-Once the site is added to ClassicPress Manager, the manager can:
+Once the site is added to Classic Command, the manager can:
 
 * convert the site from WordPress to ClassicPress, with a database and core backup first;
 * lock the site: background updates off, dashboard file changes off, core files read-only, and a must-use plugin that refuses any core update package;
@@ -23,13 +23,15 @@ Once the site is added to ClassicPress Manager, the manager can:
 * show a log of every blocked core-update attempt, including which plugin or theme made it;
 * block plugins the host keeps installing (such as imunify-security): they never load, and are moved into quarantine whenever they reappear.
 
-Core updates only ever happen from ClassicPress Manager.
+Core updates only ever happen from Classic Command.
+
+Classic Command (formerly ClassicPress Manager) is an independent project. It is not made, endorsed or supported by ClassicPress or the ClassicPress team.
 
 == Installation ==
 
 1. Upload the plugin and activate it (before the site is locked, while the dashboard can still install plugins).
-2. Go to Tools > ClassicPress Guard and copy the connection key.
-3. In ClassicPress Manager, click Add site and paste the key.
+2. Go to Tools > Classic Command and copy the connection key.
+3. In Classic Command, click Add site and paste the key.
 
 == Files it creates ==
 
@@ -38,6 +40,10 @@ Core updates only ever happen from ClassicPress Manager.
 * A small block in wp-config.php between "BEGIN ClassicPress Guard" and "END ClassicPress Guard".
 
 == Changelog ==
+
+= 1.3.1 =
+* Renamed from ClassicPress Guard Agent to Classic Command Agent, to match the manager's new name. Only names shown on screen changed: the plugin folder, its files, its settings and the wp-config.php block markers stay the same, so updating keeps the site connected and locked.
+* The dashboard menu entry is now Tools > Classic Command (was Tools > ClassicPress Guard).
 
 = 1.3.0 =
 * Theme updates from ClassicPress Manager: lists installed themes (including ones WordPress calls broken, such as a block-theme parent of the active child theme) with any update and whether it fits the site, backs the theme up to wp-content/cpga-data/theme-backups (3 per theme), updates it with WordPress's own updater while the site stays locked, and puts the backup back if the update fails or turns the theme in use into a block theme.

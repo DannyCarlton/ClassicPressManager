@@ -1,6 +1,6 @@
 <?php
 /**
- * ClassicPress Guard Agent: command endpoint for ClassicPress Manager.
+ * Classic Command Agent: command endpoint for Classic Command.
  *
  * Runs WITHOUT loading WordPress, so it keeps working while core files are
  * being replaced. Every request must carry an HMAC-SHA256 signature made with
@@ -40,7 +40,7 @@ function cpga_reply( $code, array $payload, $core = null ) {
 $cpga_core = null;
 try {
 	if ( 'POST' !== ( isset( $_SERVER['REQUEST_METHOD'] ) ? $_SERVER['REQUEST_METHOD'] : '' ) ) {
-		cpga_reply( 405, array( 'ok' => false, 'error' => 'ClassicPress Guard Agent is installed. This address only accepts signed requests from ClassicPress Manager.' ) );
+		cpga_reply( 405, array( 'ok' => false, 'error' => 'Classic Command Agent is installed. This address only accepts signed requests from Classic Command.' ) );
 	}
 	$cpga_core    = CPGA_Core::locate();
 	$cpga_body    = (string) file_get_contents( 'php://input' );

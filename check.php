@@ -1,16 +1,16 @@
 <?php
 /**
- * ClassicPress Manager: scheduled check. Run from the command line, e.g.
+ * Classic Command: scheduled check. Run from the command line, e.g.
  *
- *   Windows Task Scheduler:  C:\xampp\php\php.exe L:\path\to\ClassicPressManager\check.php
- *   Linux cron:              php /path/to/ClassicPressManager/check.php
+ *   Windows Task Scheduler:  C:\xampp\php\php.exe L:\path\to\ClassicCommand\check.php
+ *   Linux cron:              php /path/to/ClassicCommand/check.php
  *
  * Checks every site, re-locks any managed site whose lock is broken or whose
  * unlock period has ended, prints alerts, and emails them if alert_email is set.
  * Prints nothing when all is well, except in the Docker image (CPM_DOCKER set), where it
  * prints one line per run so docker compose logs shows the check is still running.
  *
- * @package ClassicPressManager
+ * @package ClassicCommand
  * @license GPL-2.0-or-later
  */
 
@@ -22,7 +22,7 @@ if ( 'cli' !== PHP_SAPI ) {
 require __DIR__ . '/lib/functions.php';
 
 if ( ! cpm_config( 'configured' ) ) {
-	fwrite( STDERR, "ClassicPress Manager isn't set up yet. Open it in a browser first.\n" );
+	fwrite( STDERR, "Classic Command isn't set up yet. Open it in a browser first.\n" );
 	exit( 1 );
 }
 
@@ -82,7 +82,7 @@ foreach ( cpm_sites() as $id => $site ) {
 try {
 	$mrel = cpm_manager_release();
 	if ( cpm_manager_update_available( $mrel ) && cpm_store()->get( 'manager_notified' ) !== $mrel['version'] ) {
-		$lines[] = 'ClassicPress Manager ' . $mrel['version'] . ' is available (this one is ' . CPM_VERSION . '). Open the manager and click Update manager.';
+		$lines[] = 'Classic Command ' . $mrel['version'] . ' is available (this one is ' . CPM_VERSION . '). Open the manager and click Update manager.';
 		cpm_store()->set( 'manager_notified', $mrel['version'] );
 	}
 } catch ( Exception $e ) {

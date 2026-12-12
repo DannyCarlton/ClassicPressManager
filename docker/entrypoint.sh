@@ -1,5 +1,5 @@
 #!/bin/sh
-# ClassicPress Manager container start-up (runs as root, then hands over to Apache,
+# Classic Command container start-up (runs as root, then hands over to Apache,
 # which serves the manager as www-data).
 set -e
 

@@ -1,12 +1,13 @@
-# ClassicPress Manager in a container: PHP 8.3 with Apache.
+# Classic Command in a container: PHP 8.3 with Apache.
 #
-#   docker build -t classicpressmanager .                                  the signed release matching lib/functions.php
-#   docker build -t classicpressmanager --build-arg CPM_VERSION=1.3.2 .    a particular signed release
-#   docker build -t classicpressmanager --build-arg CPM_VERSION=local .    this folder's files as they are (testing)
+#   docker build -t classiccommand .                                  the signed release matching lib/functions.php
+#   docker build -t classiccommand --build-arg CPM_VERSION=1.3.2 .    a particular signed release
+#   docker build -t classiccommand --build-arg CPM_VERSION=local .    this folder's files as they are (testing)
 #
-# A release build downloads classicpressmanager-X.zip and its .sig from the GitHub release
-# page and stops unless the signature matches lib/release-key.php in this folder, so the
-# image holds only code signed with the release key. See README, "Running in Docker".
+# A release build downloads classiccommand-X.zip (classicpressmanager-X.zip up to 1.3.4) and
+# its .sig from the GitHub release page and stops unless the signature matches
+# lib/release-key.php in this folder, so the image holds only code signed with the release
+# key. See README, "Running in Docker".
 
 FROM php:8.3-apache AS base
 # zip: building the agent download; pdo_mysql: MariaDB/MySQL storage; opcache: speed.
@@ -23,7 +24,7 @@ RUN set -eux; \
 
 FROM base AS source
 ARG CPM_VERSION=""
-ARG CPM_REPO="DannyCarlton/ClassicPressManager"
+ARG CPM_REPO="DannyCarlton/ClassicCommand"
 COPY . /build/context
 RUN php /build/context/docker/fetch-release.php /build/context /build/out "$CPM_VERSION" "$CPM_REPO"
 
@@ -50,9 +51,9 @@ RUN set -eux; \
 	grep -q 'env=!cpm_health' /etc/apache2/sites-available/000-default.conf; \
 	a2enconf cpm
 
-LABEL org.opencontainers.image.title="ClassicPress Manager" \
+LABEL org.opencontainers.image.title="Classic Command" \
 	org.opencontainers.image.description="Watch, protect and update ClassicPress sites from one page" \
-	org.opencontainers.image.source="https://github.com/DannyCarlton/ClassicPressManager" \
+	org.opencontainers.image.source="https://github.com/DannyCarlton/ClassicCommand" \
 	org.opencontainers.image.licenses="GPL-2.0-or-later" \
 	org.opencontainers.image.authors="Danny Carlton <https://dannycarlton.com>"
 

@@ -1,9 +1,11 @@
 <?php
 /**
- * ClassicPress Manager: updating the manager itself from signed GitHub releases.
+ * Classic Command: updating the manager itself from signed GitHub releases.
  *
  * A release is a GitHub Release (tag vX.Y.Z) with two files attached, made by
- * tools/release.php: classicpressmanager-X.Y.Z.zip and classicpressmanager-X.Y.Z.zip.sig.
+ * tools/release.php: classiccommand-X.Y.Z.zip and classiccommand-X.Y.Z.zip.sig. Releases
+ * up to 1.3.4 were named classicpressmanager-X.Y.Z.zip (the project's first name), and
+ * both names are accepted, so a manager can always read an older release.
  * The manager installs it only if the signature matches the public key in
  * lib/release-key.php of the version already installed, so a release can only come
  * from whoever holds the private key, even if the GitHub account were taken over.
@@ -14,14 +16,37 @@
  *
  * cpm_update_apply() needs nothing else from the manager, so it can be tested alone.
  *
- * @package ClassicPressManager
+ * @package ClassicCommand
  * @license GPL-2.0-or-later
  */
 
-/** The GitHub repository managers look for releases in (config.php 'update_repo' for a fork). */
+/**
+ * The GitHub repository managers look for releases in (config.php 'update_repo' for a fork).
+ * The repository was renamed from ClassicPressManager to ClassicCommand; a config.php that
+ * still names the old one is read as the new one, because GitHub's release files carry the
+ * new name and the download check below compares them with this.
+ */
 function cpm_update_repo() {
 	$r = function_exists( 'cpm_config' ) ? (string) cpm_config( 'update_repo' ) : '';
-	return preg_match( '~^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$~', $r ) ? $r : 'DannyCarlton/ClassicPressManager';
+	if ( 0 === strcasecmp( $r, 'DannyCarlton/ClassicPressManager' ) ) {
+		$r = 'DannyCarlton/ClassicCommand';
+	}
+	return preg_match( '~^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$~', $r ) ? $r : 'DannyCarlton/ClassicCommand';
+}
+
+/** A release package's file name: classiccommand-X.zip, or classicpressmanager-X.zip up to 1.3.4. Returns the version or ''. */
+function cpm_update_package_version( $name, $sig = false ) {
+	return preg_match( '/^(?:classiccommand|classicpressmanager)-([0-9.]+)\.zip' . ( $sig ? '\.sig' : '' ) . '$/i', basename( (string) $name ), $m ) ? rtrim( $m[1], '.' ) : '';
+}
+
+/** The folder inside an unpacked release that holds the manager: ClassicCommand/, ClassicPressManager/ (up to 1.3.4), or the top. */
+function cpm_update_package_root( $dir ) {
+	foreach ( array( 'ClassicCommand', 'ClassicPressManager' ) as $sub ) {
+		if ( is_file( $dir . '/' . $sub . '/index.php' ) ) {
+			return $dir . '/' . $sub;
+		}
+	}
+	return $dir;
 }
 
 /**
@@ -91,9 +116,10 @@ function cpm_manager_release( $force = false ) {
 			throw new RuntimeException( 'update_source in config.php names a folder that doesn\'t exist: ' . $dir );
 		}
 		$best = null;
-		foreach ( (array) glob( $dir . '/classicpressmanager-*.zip' ) as $z ) {
-			if ( preg_match( '/classicpressmanager-([0-9.]+)\.zip$/', $z, $m ) && is_file( $z . '.sig' ) && ( ! $best || version_compare( $m[1], $best[0], '>' ) ) ) {
-				$best = array( $m[1], str_replace( '\\', '/', $z ) );
+		foreach ( (array) glob( $dir . '/*.zip' ) as $z ) {
+			$v = cpm_update_package_version( $z );
+			if ( '' !== $v && is_file( $z . '.sig' ) && ( ! $best || version_compare( $v, $best[0], '>' ) ) ) {
+				$best = array( $v, str_replace( '\\', '/', $z ) );
 			}
 		}
 		return array(
@@ -130,14 +156,24 @@ function cpm_manager_release( $force = false ) {
 		}
 		throw new RuntimeException( 'Could not check GitHub for a newer manager: ' . ( $r['error'] ? $r['error'] : 'HTTP ' . $r['code'] ) );
 	}
+	// A zip and its .sig with the same name; classiccommand-X.zip wins over the old name
+	// when a release has both.
+	$urls = array();
+	foreach ( isset( $j['assets'] ) ? (array) $j['assets'] : array() as $a ) {
+		$n = isset( $a['name'] ) ? strtolower( (string) $a['name'] ) : '';
+		if ( '' !== cpm_update_package_version( $n ) || '' !== cpm_update_package_version( $n, true ) ) {
+			$urls[ $n ] = isset( $a['browser_download_url'] ) ? (string) $a['browser_download_url'] : '';
+		}
+	}
 	$zip = '';
 	$sig = '';
-	foreach ( isset( $j['assets'] ) ? (array) $j['assets'] : array() as $a ) {
-		$n = isset( $a['name'] ) ? (string) $a['name'] : '';
-		if ( preg_match( '/^classicpressmanager-[0-9.]+\.zip$/', $n ) ) {
-			$zip = (string) $a['browser_download_url'];
-		} elseif ( preg_match( '/^classicpressmanager-[0-9.]+\.zip\.sig$/', $n ) ) {
-			$sig = (string) $a['browser_download_url'];
+	foreach ( array( 'classiccommand-', 'classicpressmanager-' ) as $prefix ) {
+		foreach ( $urls as $n => $u ) {
+			if ( 0 === strpos( $n, $prefix ) && '.zip' === substr( $n, -4 ) && ! empty( $urls[ $n . '.sig' ] ) ) {
+				$zip = $u;
+				$sig = $urls[ $n . '.sig' ];
+				break 2;
+			}
 		}
 	}
 	$info = array(
@@ -219,7 +255,7 @@ function cpm_manager_update() {
 			throw new RuntimeException( 'There is no release newer than ' . CPM_VERSION . ' in ' . cpm_update_source_label() . '.' );
 		}
 		if ( '' === $rel['zip'] || '' === $rel['sig'] ) {
-			throw new RuntimeException( 'Release ' . $rel['version'] . ' has no signed package attached (classicpressmanager-' . $rel['version'] . '.zip and .zip.sig), so it can\'t be installed from here.' );
+			throw new RuntimeException( 'Release ' . $rel['version'] . ' has no signed package attached (classiccommand-' . $rel['version'] . '.zip and .zip.sig), so it can\'t be installed from here.' );
 		}
 		if ( ! empty( $rel['local'] ) ) {
 			$say( 'Reading test release ' . $rel['version'] . ' and its signature from ' . cpm_update_folder() . '.' );
@@ -233,7 +269,7 @@ function cpm_manager_update() {
 			if ( 0 !== strpos( $rel['zip'], $prefix ) || 0 !== strpos( $rel['sig'], $prefix ) ) {
 				throw new RuntimeException( 'The release files aren\'t on ' . cpm_update_repo() . '\'s release page, so they were not downloaded.' );
 			}
-			$say( 'Downloading ClassicPress Manager ' . $rel['version'] . ' and its signature.' );
+			$say( 'Downloading Classic Command ' . $rel['version'] . ' and its signature.' );
 			$z = cpm_http( $rel['zip'], array( 'timeout' => 120 ) );
 			$s = cpm_http( $rel['sig'], array( 'timeout' => 30 ) );
 			if ( $z['error'] || 200 !== $z['code'] || $s['error'] || 200 !== $s['code'] ) {
@@ -253,7 +289,7 @@ function cpm_manager_update() {
 		$res = cpm_update_apply( CPM_ROOT, cpm_data_dir(), $zipfile, $sbody, cpm_release_public_key(), CPM_VERSION, $say, 'cpm_update_selfcheck' );
 		@unlink( $zipfile );
 		cpm_log( 'Manager updated from ' . $res['old'] . ' to ' . $res['new'] . ' (backup ' . $res['backup'] . ')' );
-		cpm_job_finish( 'manager', true, 'Done: ClassicPress Manager ' . $res['new'] . ' is installed. Close this window to load it; sites then offer Update agent if the agent changed.', $log );
+		cpm_job_finish( 'manager', true, 'Done: Classic Command ' . $res['new'] . ' is installed. Close this window to load it; sites then offer Update agent if the agent changed.', $log );
 		return $log;
 	} catch ( Exception $e ) {
 		if ( $zipfile ) {
@@ -360,15 +396,15 @@ function cpm_update_apply( $root, $work, $zipfile, $sig_b64, $pubkey, $current, 
 			throw new RuntimeException( 'Could not unpack the download.' );
 		}
 		$z->close();
-		$pkg = is_file( $tmp . '/ClassicPressManager/index.php' ) ? $tmp . '/ClassicPressManager' : $tmp;
+		$pkg = cpm_update_package_root( $tmp );
 		if ( ! is_file( $pkg . '/index.php' ) || ! is_file( $pkg . '/lib/functions.php' ) ) {
-			throw new RuntimeException( 'The download isn\'t a ClassicPress Manager release.' );
+			throw new RuntimeException( 'The download isn\'t a Classic Command release.' );
 		}
 		$new = preg_match( "/define\\(\\s*'CPM_VERSION',\\s*'([0-9.]+)'/", (string) file_get_contents( $pkg . '/lib/functions.php' ), $m ) ? $m[1] : '';
 		if ( '' === $new || ! version_compare( $new, $current, '>' ) ) {
 			throw new RuntimeException( 'The download is version ' . ( $new ? $new : 'unknown' ) . ', which isn\'t newer than ' . $current . '.' );
 		}
-		$say( 'The download is ClassicPress Manager ' . $new . ', signed with the trusted key.' );
+		$say( 'The download is Classic Command ' . $new . ', signed with the trusted key.' );
 
 		$files = cpm_update_tree( $pkg );
 		foreach ( $files as $rel ) {

@@ -1,6 +1,6 @@
 <?php
 /**
- * ClassicPress Manager settings.
+ * Classic Command settings.
  *
  * You normally don't need this file: the setup screen (shown the first time you
  * open the manager) asks for these settings and writes config.php for you.
@@ -56,7 +56,7 @@ return array(
 	// Where the manager looks for newer releases of itself (GitHub "owner/repository").
 	// Only change this for a fork that publishes its own signed releases; its
 	// lib/release-key.php must then hold that fork's public key.
-	'update_repo'   => 'DannyCarlton/ClassicPressManager',
+	'update_repo'   => 'DannyCarlton/ClassicCommand',
 
 	// Testing only: a folder to take releases from instead of GitHub. tools/release.php
 	// test-install sets this on the test copy it makes; builds made with build --as land

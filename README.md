@@ -1,19 +1,23 @@
-<p align="center"><img src="logo.svg" alt="ClassicPress Manager logo: a hand holding a quill" width="120"></p>
+<p align="center"><img src="logo.svg" alt="Classic Command logo: a hand holding a quill" width="120"></p>
 
-# ClassicPress Manager
+# Classic Command
 
 One page to watch and control every WordPress and ClassicPress site you run, built for one problem: **hosts and host-installed plugins "updating" ClassicPress sites back to WordPress.**
 
-ClassicPress reports itself as an old WordPress version (ClassicPress 2.7.4 says it is WordPress 6.2.14). Auto-updaters such as Softaculous, Installatron, host security plugins and anything that calls WordPress's core updater see an outdated WordPress and replace it with the latest WordPress. ClassicPress Manager converts those sites back and locks them so core files change only when you say so.
+ClassicPress reports itself as an old WordPress version (ClassicPress 2.7.4 says it is WordPress 6.2.14). Auto-updaters such as Softaculous, Installatron, host security plugins and anything that calls WordPress's core updater see an outdated WordPress and replace it with the latest WordPress. Classic Command converts those sites back and locks them so core files change only when you say so.
 
 It has two parts:
 
 | Part | Runs on | Does |
 |---|---|---|
-| **ClassicPress Manager** (this folder) | Your own computer or any PHP web server you control | Shows every site, fetches the latest ClassicPress release, sends commands |
-| **ClassicPress Guard Agent** (`agent/cp-guard-agent`) | Each WordPress / ClassicPress site, as a plugin | Converts, locks, unlocks, logs every core-update attempt |
+| **Classic Command** (this folder) | Your own computer or any PHP web server you control | Shows every site, fetches the latest ClassicPress release, sends commands |
+| **Classic Command Agent** (`agent/cp-guard-agent`) | Each WordPress / ClassicPress site, as a plugin | Converts, locks, unlocks, logs every core-update attempt |
 
 The manager always starts the conversation, so it can sit on a home or office network that the sites can't reach.
+
+> **Independent project.** Classic Command is not made, endorsed or supported by ClassicPress or the ClassicPress team. Questions and bug reports go to this repository's Issues, not to ClassicPress.
+
+**Formerly ClassicPress Manager.** The project was renamed in December 2026 (version 1.3.4). Internal names keep the original one, so nothing on your sites or in your data changes: the `cpm_` code prefixes, database tables and settings, the agent's `cp-guard-agent` folder and `cpga_` prefixes, the `BEGIN/END ClassicPress Guard` block in `wp-config.php`, and the Docker image `ghcr.io/dannycarlton/classicpressmanager`. A manager on 1.3.3 needs one line added to its `config.php` before it can update; see [Updating from ClassicPress Manager 1.3.3](#updating-from-classicpress-manager-133).
 
 ![The manager's Sites page: each site with its ClassicPress version, database state, lock, and plugin and theme updates, and the Versions block in the menu](docs/screenshot.png)
 
@@ -113,7 +117,7 @@ Possible additions, not built yet: phone push or SMTP email alerts (work from ei
 
 ## Install the manager
 
-1. Put this folder in a web folder on the machine that will run it, for example `git clone https://github.com/DannyCarlton/ClassicPressManager.git`.
+1. Put this folder in a web folder on the machine that will run it, for example `git clone https://github.com/DannyCarlton/ClassicCommand.git`.
 2. Open the folder in a browser. The setup screen asks:
    * **Where to keep data:**
      * **Files**: no database; fine for a few dozen sites.
@@ -147,15 +151,15 @@ Set `CPM_NETWORK` in the compose file to `"local"` (a computer at home or in an 
 * **Editing `config.php`:** it's in the volume. Copy it out with `docker compose cp manager:/var/www/html/data/config.php .`, edit it, and copy it back with `docker compose cp config.php manager:/var/www/html/data/config.php`.
 * **Inside the image:** the manager's files belong to root and only the data folder is writable by the web server. `apache2` serves it as `www-data`.
 
-**What's in the image.** Each image is built from a signed release: the build downloads `classicpressmanager-X.zip` and its `.sig` from this repository's release page and stops unless the signature matches `lib/release-key.php`, the same check the manager makes before updating itself. Images are published to `ghcr.io/dannycarlton/classicpressmanager` for each release (tags `X.Y.Z` and `latest`), for Intel/AMD and ARM (Raspberry Pi 4/5, Apple silicon) computers.
+**What's in the image.** Each image is built from a signed release: the build downloads `classiccommand-X.zip` (`classicpressmanager-X.zip` up to 1.3.4) and its `.sig` from this repository's release page and stops unless the signature matches `lib/release-key.php`, the same check the manager makes before updating itself. Images are published to `ghcr.io/dannycarlton/classicpressmanager` (the project's first name, kept so existing setups keep updating) for each release (tags `X.Y.Z` and `latest`), for Intel/AMD and ARM (Raspberry Pi 4/5, Apple silicon) computers.
 
-To build it yourself instead: `docker build -t classicpressmanager .` (the release matching `CPM_VERSION`), `--build-arg CPM_VERSION=1.3.2` for another release, or `--build-arg CPM_VERSION=local` to use this folder's files as they are (unsigned; for testing). Releases before 1.3.2 can't be built into an image.
+To build it yourself instead: `docker build -t classiccommand .` (the release matching `CPM_VERSION`), `--build-arg CPM_VERSION=1.3.2` for another release, or `--build-arg CPM_VERSION=local` to use this folder's files as they are (unsigned; for testing). Releases before 1.3.2 can't be built into an image.
 
 ## Add a site
 
 1. In the manager, click **Download agent plugin**.
 2. On the site: **Plugins > Add New > Upload Plugin**, upload `cp-guard-agent.zip`, activate.
-3. On the site: **Tools > ClassicPress Guard**, click **Copy key**.
+3. On the site: **Tools > Classic Command**, click **Copy key**.
 4. In the manager: **Add a site**, paste the key, **Add site**.
 
 Install the agent while the site's dashboard can still install plugins. If `DISALLOW_FILE_MODS` is already set, upload the `cp-guard-agent` folder to `wp-content/plugins/` by FTP or the host's file manager instead.
@@ -177,13 +181,25 @@ Every manager checks this repository's GitHub Releases (at most once an hour as 
 
 Clicking it:
 
-1. Downloads the release's `classicpressmanager-X.zip` and `.zip.sig`, only from this repository's release page.
+1. Downloads the release's `classiccommand-X.zip` and `.zip.sig` (`classicpressmanager-X.zip` up to 1.3.4), only from this repository's release page.
 2. Checks the signature against the release key in `lib/release-key.php` of the version you have. A release can only come from whoever holds the matching private key, so even someone who took over the GitHub account couldn't push code to your manager, or through it to your sites.
 3. Refuses anything that isn't newer, contains `config.php` or data files, or has a PHP syntax error.
 4. Backs up every file it replaces to `<data folder>/manager-backups/` (3 kept), installs, then loads the new version. If it doesn't load, the old files go back at once.
 5. Never touches `config.php` or the data folder. The agent folder is replaced as a whole, so afterwards each site's row offers **Update agent** if the agent changed.
 
 A manager that's a git checkout updates with `git pull` instead, and says so. Self-update also needs PHP's sodium, zip and tokenizer extensions, and a manager folder PHP can write to; the page says which is missing.
+
+### Updating from ClassicPress Manager 1.3.3
+
+A 1.3.3 manager only downloads release files from the old repository address, `DannyCarlton/ClassicPressManager`. GitHub now gives the files the new address, so 1.3.3 refuses them ("The release files aren't on DannyCarlton/ClassicPressManager's release page"). Add this line to its `config.php`, inside the `array(`, next to the other settings:
+
+```
+'update_repo' => 'DannyCarlton/ClassicCommand',
+```
+
+Then click **Check for updates** and **Update to 1.3.4** as usual. From 1.3.4 on the manager uses the new address by itself, and the line can stay or go. A git checkout needs nothing: GitHub forwards `git pull` from the old address (`git remote set-url origin https://github.com/DannyCarlton/ClassicCommand.git` makes it direct). Docker setups need nothing either: the image name didn't change.
+
+The folder the manager sits in can keep its old name. To rename it (for example to `ClassicCommand`), move the folder, change the path in your scheduled check, and if `config.php` lists a `data_dir` or `sqlite_file` inside the old folder, change those paths too.
 
 ### Publishing a release (maintainer)
 
@@ -198,11 +214,11 @@ This writes the private key to `.cpm-release.key` in your user folder, and the p
 For each release:
 
 1. Set the version in `lib/functions.php` (`CPM_VERSION`), and if the agent changed, in the agent (`CPGA_Core::VERSION`, the plugin header, `readme.txt`). Commit.
-2. `php tools/release.php build` writes `dist/classicpressmanager-X.zip` and `.zip.sig`.
+2. `php tools/release.php build` writes `dist/classiccommand-X.zip` and `.zip.sig`. (Version 1.3.4 is built as `classicpressmanager-1.3.4.zip` with a `ClassicPressManager` folder inside, the only names a 1.3.3 manager installs; every later version uses the new names, and managers from 1.3.4 on accept both.)
 3. On GitHub, create a release tagged `vX` and attach both files (the build prints the `gh release create` command).
 4. Publishing the release starts the **Docker image** workflow (`.github/workflows/docker.yml`), which builds the image from the signed zip and pushes it to `ghcr.io`. The first time, make the package public: on GitHub, **Your profile > Packages > classicpressmanager > Package settings > Change visibility > Public**. To rebuild an image: **Actions > Docker image > Run workflow**.
 
-`php tools/release.php verify dist/classicpressmanager-X.zip` checks a zip against the committed public key.
+`php tools/release.php verify dist/classiccommand-X.zip` checks a zip against the committed public key.
 
 A fork that publishes its own releases sets `'update_repo'` in `config.php` and ships its own `lib/release-key.php`.
 
@@ -215,14 +231,14 @@ php tools/release.php test-install
 php tools/release.php build --as=1.3.0.1
 ```
 
-`test-install` copies the manager (no git, no `config.php`, no data) to a folder next to it, `ClassicPressManager-test`, with a `config.php` that uses your password, Files storage in its own empty data folder, and `'update_source'` set to this repository's `dist` folder instead of GitHub. Open it at the matching address (for example `…/ClassicPressManager-test/`) and log in. `build --as=1.3.0.1` makes a signed test release numbered 1.3.0.1 without changing the repository; the test copy offers **Update to 1.3.0.1**. To test the rollback, `build --as=1.3.0.2 --broken` makes a release whose self-check fails, so the update must put the old version back. `test-install --force` refreshes the copy's files from the repository (its settings and data stay). Don't publish `--as` or `--broken` builds.
+`test-install` copies the manager (no git, no `config.php`, no data) to a folder next to it named after this one plus `-test` (for example `ClassicCommand-test`), with a `config.php` that uses your password, Files storage in its own empty data folder, and `'update_source'` set to this repository's `dist` folder instead of GitHub. Open it at the matching address (for example `…/ClassicCommand-test/`) and log in. `build --as=1.3.0.1` makes a signed test release numbered 1.3.0.1 without changing the repository; the test copy offers **Update to 1.3.0.1**. To test the rollback, `build --as=1.3.0.2 --broken` makes a release whose self-check fails, so the update must put the old version back. `test-install --force` refreshes the copy's files from the repository (its settings and data stay). Don't publish `--as` or `--broken` builds.
 
 ## Scheduled check
 
 `check.php` checks every site, re-locks any managed site whose lock is broken or whose unlock ran out, and prints alerts (nothing when all is well, except in Docker, where it prints one line per run). With `alert_email` set it also emails them.
 
-* **Windows Task Scheduler:** program `C:\xampp\php\php.exe`, argument `"<path to>\ClassicPressManager\check.php"`, every 15 minutes.
-* **Linux cron:** `*/15 * * * * php /path/to/ClassicPressManager/check.php`
+* **Windows Task Scheduler:** program `C:\xampp\php\php.exe`, argument `"<path to>\ClassicCommand\check.php"`, every 15 minutes.
+* **Linux cron:** `*/15 * * * * php /path/to/ClassicCommand/check.php`
 
 ## HTTPS certificates
 
@@ -248,7 +264,7 @@ Each backup folder holds `core/` (the core files that were replaced), `database.
 * Every command is signed with HMAC-SHA256 using a 256-bit key made on the site, carries a timestamp (5-minute window) and a one-time nonce. The agent's replies are signed too.
 * The agent only downloads ClassicPress releases, so even a signed request can't make it install WordPress or anything else.
 * The signatures are what stop forged or replayed commands, with or without HTTPS. HTTPS keeps each site's status and guard log private and protects the manager's GitHub release lookup.
-* Keys are stored in `wp-content/cpga-data/key.php` on the site and in the manager's data folder. Both locations deny web access, and each file starts with an exit line. A new key can be made from **Tools > ClassicPress Guard** at any time.
+* Keys are stored in `wp-content/cpga-data/key.php` on the site and in the manager's data folder. Both locations deny web access, and each file starts with an exit line. A new key can be made from **Tools > Classic Command** at any time.
 * Rejected requests are written to the site's guard log and shown in the manager.
 
 ## Files the agent adds to a site
@@ -264,10 +280,10 @@ Deleting the plugin from the Plugins screen removes the guard, the wp-config.php
 
 GPL-2.0-or-later, like WordPress and ClassicPress. See `LICENSE`.
 
-The page design is original work under the same license. The logo (`logo.svg`, a hand holding a quill) began as an image made with Google Gemini and was traced to vector for this project. ClassicPress Manager is an independent project, not made by the ClassicPress team; it uses ClassicPress's brand colors but not the ClassicPress feather or logo, which ClassicPress doesn't allow third parties to use.
+The page design is original work under the same license. The logo (`logo.svg`, a hand holding a quill) began as an image made with Google Gemini and was traced to vector for this project. Classic Command is an independent project, not made, endorsed or supported by the ClassicPress team; it uses ClassicPress's brand colors but not the ClassicPress feather or logo, which ClassicPress doesn't allow third parties to use.
 
 By [Danny Carlton](https://dannycarlton.com).
 
 ## How it was made
 
-ClassicPress Manager was vibe coded: Danny Carlton described what it should do, tested each version on his own sites and decided what went in, and Claude, Anthropic's AI model, wrote the code and documentation through conversation. Every release was run against real ClassicPress and WordPress sites before it was published.
+Classic Command was vibe coded: Danny Carlton described what it should do, tested each version on his own sites and decided what went in, and Claude, Anthropic's AI model, wrote the code and documentation through conversation. Every release was run against real ClassicPress and WordPress sites before it was published.

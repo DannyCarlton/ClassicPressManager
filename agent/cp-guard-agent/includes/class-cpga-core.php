@@ -1,6 +1,6 @@
 <?php
 /**
- * ClassicPress Guard Agent: core logic.
+ * Classic Command Agent: core logic.
  *
  * Used both by the plugin (inside WordPress/ClassicPress) and by worker.php
  * (which runs WITHOUT loading WordPress, so it still works while core files
@@ -11,7 +11,7 @@
  * @package   ClassicPressGuardAgent
  * @author    Danny Carlton <https://dannycarlton.com>
  * @license   GPL-2.0-or-later
- * @link      https://github.com/DannyCarlton/ClassicPressManager
+ * @link      https://github.com/DannyCarlton/ClassicCommand
  */
 
 if ( ! class_exists( 'CPGA_Core' ) ) :
@@ -20,7 +20,7 @@ class CPGA_Auth_Error extends RuntimeException {}
 
 class CPGA_Core {
 
-	const VERSION      = '1.3.0';
+	const VERSION      = '1.3.1';
 	const GUARD_BEGIN  = '// BEGIN ClassicPress Guard';
 	const GUARD_END    = '// END ClassicPress Guard';
 	const MU_FILE      = 'cp-guard-agent-guard.php';
@@ -204,7 +204,7 @@ class CPGA_Core {
 	public function verify_request( $body, $signature ) {
 		$key = $this->get_key( false );
 		if ( ! $key ) {
-			throw new CPGA_Auth_Error( 'This agent has no key yet. Open Tools > ClassicPress Guard in the site dashboard.' );
+			throw new CPGA_Auth_Error( 'This agent has no key yet. Open Tools > Classic Command in the site dashboard.' );
 		}
 		if ( ! is_string( $signature ) || '' === $signature || ! hash_equals( hash_hmac( 'sha256', $body, $key ), strtolower( $signature ) ) ) {
 			throw new CPGA_Auth_Error( 'Signature does not match. The key in the manager is not this site\'s current key.' );
@@ -515,7 +515,7 @@ class CPGA_Core {
 	 * ---------------------------------------------------------------- */
 
 	public function guard_block( $locked ) {
-		return self::GUARD_BEGIN . " (written by ClassicPress Guard Agent; change it from ClassicPress Manager)\n"
+		return self::GUARD_BEGIN . " (written by Classic Command Agent; change it from Classic Command)\n"
 			. "if ( ! defined( 'AUTOMATIC_UPDATER_DISABLED' ) ) { define( 'AUTOMATIC_UPDATER_DISABLED', true ); }\n"
 			. "if ( ! defined( 'WP_AUTO_UPDATE_CORE' ) ) { define( 'WP_AUTO_UPDATE_CORE', false ); }\n"
 			. "if ( ! defined( 'DISALLOW_FILE_MODS' ) ) { define( 'DISALLOW_FILE_MODS', " . ( $locked ? 'true' : 'false' ) . " ); }\n"
@@ -1113,7 +1113,7 @@ class CPGA_Core {
 			throw new RuntimeException( 'The new agent failed (' . $check['why'] . '), so agent ' . self::VERSION . ' was put back.' );
 		}
 		$this->note( null === $check['ok'] ? 'Couldn\'t check the new agent from the site itself (' . $check['why'] . '); the manager checks it next.' : 'The new agent answered and refreshed the guard plugin.' );
-		$this->guard_log( 'Agent updated from ' . self::VERSION . ' to ' . $version . ' by ClassicPress Manager' );
+		$this->guard_log( 'Agent updated from ' . self::VERSION . ' to ' . $version . ' by Classic Command' );
 		$this->progress_finish( true, 'Finished on the site.' );
 		return array(
 			'old'      => self::VERSION,
@@ -1187,7 +1187,7 @@ class CPGA_Core {
 		if ( ! $gz ) {
 			throw new RuntimeException( 'Could not write ' . $file );
 		}
-		gzwrite( $gz, '-- ClassicPress Guard Agent backup, ' . gmdate( 'c' ) . "\nSET NAMES utf8mb4;\nSET foreign_key_checks=0;\n\n" );
+		gzwrite( $gz, '-- Classic Command Agent backup, ' . gmdate( 'c' ) . "\nSET NAMES utf8mb4;\nSET foreign_key_checks=0;\n\n" );
 		$like   = $db->real_escape_string( str_replace( array( '\\', '_', '%' ), array( '\\\\', '\\_', '\\%' ), $prefix ) ) . '%';
 		$tables = array();
 		$res    = $db->query( "SHOW TABLES LIKE '$like'" );
@@ -1358,7 +1358,7 @@ class CPGA_Core {
 		if ( function_exists( 'opcache_reset' ) ) {
 			@opcache_reset();
 		}
-		$this->guard_log( 'Core replaced with ClassicPress ' . $new['cp'] . ' by ClassicPress Manager (backup ' . $stamp . ')' );
+		$this->guard_log( 'Core replaced with ClassicPress ' . $new['cp'] . ' by Classic Command (backup ' . $stamp . ')' );
 		$this->note( 'Installed ClassicPress ' . $new['cp'] . ' core files (old core moved into the backup).' );
 
 		// 4. Keep only the newest backups.
@@ -1463,7 +1463,7 @@ class CPGA_Core {
 		@file_put_contents( $bdir . '/README.txt', 'Rolled back ' . gmdate( 'c' ) . ": the old core files were moved back into the site, so core/ is empty now.\n", FILE_APPEND );
 		$v     = $this->read_version();
 		$label = $v['cp'] ? 'ClassicPress ' . $v['cp'] : 'WordPress ' . $v['wp'];
-		$this->guard_log( 'Core rolled back to ' . $label . ' from backup ' . $stamp . ' by ClassicPress Manager' );
+		$this->guard_log( 'Core rolled back to ' . $label . ' from backup ' . $stamp . ' by Classic Command' );
 		$this->note( 'The site is back on ' . $label . '.' );
 		$this->progress_finish( true, 'Finished on the site.' );
 		return array(
@@ -1729,7 +1729,7 @@ class CPGA_Core {
 			}
 			@unlink( ABSPATH . '.maintenance' );
 			$this->prune_plugin_backups( $key );
-			$this->guard_log( 'Plugin ' . $name . ' updated from ' . $old . ' to ' . $new . ' by ClassicPress Manager (backup ' . basename( $bdir ) . ')' );
+			$this->guard_log( 'Plugin ' . $name . ' updated from ' . $old . ' to ' . $new . ' by Classic Command (backup ' . basename( $bdir ) . ')' );
 			$this->note( 'Updated ' . $name . ' from ' . $old . ' to ' . $new . '.' );
 			$this->progress_finish( true, 'Finished on the site.' );
 			return array(
@@ -2011,7 +2011,7 @@ class CPGA_Core {
 			}
 			wp_clean_themes_cache( false );
 			$this->prune_theme_backups( $slug );
-			$this->guard_log( 'Theme ' . $name . ' updated from ' . $old . ' to ' . $new . ' by ClassicPress Manager (backup ' . basename( $bdir ) . ')' );
+			$this->guard_log( 'Theme ' . $name . ' updated from ' . $old . ' to ' . $new . ' by Classic Command (backup ' . basename( $bdir ) . ')' );
 			$this->note( 'Updated ' . $name . ' from ' . $old . ' to ' . $new . '.' );
 			$this->progress_finish( true, 'Finished on the site.' );
 			return array(
@@ -2155,7 +2155,7 @@ class CPGA_Core {
 			}
 			$removed[] = $name;
 			$this->prune_theme_backups( $s );
-			$this->guard_log( 'Theme ' . $name . ' removed by ClassicPress Manager (moved to theme-backups/' . basename( $bdir ) . ')' );
+			$this->guard_log( 'Theme ' . $name . ' removed by Classic Command (moved to theme-backups/' . basename( $bdir ) . ')' );
 			$this->note( 'Removed ' . $name . ' (moved to wp-content/cpga-data/theme-backups/' . basename( $bdir ) . ').' );
 		}
 
@@ -2191,8 +2191,8 @@ class CPGA_Core {
 		return <<<'GUARD'
 <?php
 /**
- * Plugin Name: ClassicPress Guard (core lock)
- * Description: Blocks core updates that don't come through ClassicPress Manager and records who tried. Installed by ClassicPress Guard Agent; edits to this file are overwritten.
+ * Plugin Name: Classic Command Guard (core lock)
+ * Description: Blocks core updates that don't come through Classic Command and records who tried. Installed by Classic Command Agent; edits to this file are overwritten.
  * Author: Danny Carlton
  * Author URI: https://dannycarlton.com
  * License: GPL-2.0-or-later
@@ -2236,7 +2236,7 @@ if ( ! function_exists( 'cpga_guard_log' ) ) {
 	}
 }
 
-// No background updates of anything. ClassicPress Manager is the only way core changes.
+// No background updates of anything. Classic Command is the only way core changes.
 add_filter( 'automatic_updater_disabled', '__return_true', PHP_INT_MAX );
 add_filter( 'auto_update_core', '__return_false', PHP_INT_MAX );
 add_filter( 'allow_dev_auto_core_updates', '__return_false', PHP_INT_MAX );
@@ -2251,12 +2251,12 @@ add_filter( 'auto_update_translation', '__return_false', PHP_INT_MAX );
 add_filter( 'upgrader_pre_download', function ( $reply, $package, $upgrader = null ) {
 	if ( is_object( $upgrader ) && is_a( $upgrader, 'Core_Upgrader' ) ) {
 		cpga_guard_log( 'BLOCKED core update download: ' . ( is_string( $package ) ? $package : gettype( $package ) ) );
-		return new WP_Error( 'cpga_core_locked', 'Core updates are locked on this site. Use ClassicPress Manager to change core files.' );
+		return new WP_Error( 'cpga_core_locked', 'Core updates are locked on this site. Use Classic Command to change core files.' );
 	}
 	return $reply;
 }, PHP_INT_MAX, 3 );
 
-// Plugins blocked from ClassicPress Manager never load, and get moved aside if the host puts them back.
+// Plugins blocked from Classic Command never load, and get moved aside if the host puts them back.
 if ( ! function_exists( 'cpga_blocked_plugins' ) ) {
 	function cpga_blocked_plugins() {
 		static $list = null;
@@ -2305,7 +2305,7 @@ add_action( '_core_updated_successfully', function ( $version ) {
 	cpga_guard_log( 'CORE WAS UPDATED to ' . $version . ' despite the lock' );
 } );
 
-// Re-lock once an unlock period from ClassicPress Manager runs out.
+// Re-lock once an unlock period from Classic Command runs out.
 add_action( 'init', function () {
 	$state = WP_CONTENT_DIR . '/cpga-data/state.php';
 	$agent = WP_CONTENT_DIR . '/plugins/cp-guard-agent/includes/class-cpga-core.php';

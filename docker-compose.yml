@@ -1,4 +1,4 @@
-# ClassicPress Manager with Docker Compose.
+# Classic Command with Docker Compose.
 #
 # Tested end to end on Intel/AMD (amd64) Linux. The ARM image (Raspberry Pi, Apple silicon)
 # is built the same way but hasn't been run yet. See README, "Running in Docker".
@@ -12,6 +12,7 @@
 
 services:
   manager:
+    # The image keeps the project's first name, so existing setups keep updating.
     image: ghcr.io/dannycarlton/classicpressmanager:latest
     # To build the image from this folder instead (for example to test unreleased code):
     # build:

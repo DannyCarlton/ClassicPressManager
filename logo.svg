@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" role="img" aria-label="ClassicPress Manager">
-  <!-- ClassicPress Manager logo: a hand holding a quill. Design made with Google Gemini, traced to vector.
-       ClassicPress Manager's teal-to-purple colors (deliberately not the ClassicPress aqua feather gradient). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" role="img" aria-label="Classic Command">
+  <!-- Classic Command logo: a hand holding a quill. Design made with Google Gemini, traced to vector.
+       Classic Command's teal-to-purple colors (deliberately not the ClassicPress aqua feather gradient). -->
   <defs>
     <linearGradient id="cpm-logo-bg" gradientUnits="userSpaceOnUse" x1="73.2" y1="73.2" x2="426.8" y2="426.8"><stop offset="0" stop-color="#057f99"/><stop offset="1" stop-color="#4b2063"/></linearGradient>
     <clipPath id="cpm-logo-clip"><circle cx="250" cy="250" r="250"/></clipPath>

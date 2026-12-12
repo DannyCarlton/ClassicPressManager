@@ -1,6 +1,6 @@
 <?php
 /**
- * ClassicPress Manager: used only while building the Docker image (see Dockerfile).
+ * Classic Command: used only while building the Docker image (see Dockerfile).
  *
  *   php docker/fetch-release.php <build folder> <output folder> [version] [owner/repo]
  *
@@ -13,7 +13,7 @@
  * signature matches lib/release-key.php in the build folder, the same check the manager
  * makes before updating itself. Any problem stops the build.
  *
- * @package ClassicPressManager
+ * @package ClassicCommand
  * @license GPL-2.0-or-later
  */
 
@@ -22,12 +22,12 @@ if ( 'cli' !== PHP_SAPI ) {
 }
 
 function cpmd_fail( $message ) {
-	fwrite( STDERR, 'ClassicPress Manager image: ' . $message . "\n" );
+	fwrite( STDERR, 'Classic Command image: ' . $message . "\n" );
 	exit( 1 );
 }
 
 function cpmd_say( $message ) {
-	echo 'ClassicPress Manager image: ', $message, "\n";
+	echo 'Classic Command image: ', $message, "\n";
 }
 
 function cpmd_version_of( $root ) {
@@ -46,7 +46,7 @@ function cpmd_fetch( $url ) {
 		CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
 		CURLOPT_CONNECTTIMEOUT => 20,
 		CURLOPT_TIMEOUT        => 180,
-		CURLOPT_USERAGENT      => 'ClassicPressManager-docker-build',
+		CURLOPT_USERAGENT      => 'ClassicCommand-docker-build',
 	) );
 	$body = curl_exec( $ch );
 	$code = (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
@@ -96,13 +96,13 @@ function cpmd_copy_tree( $from, $to ) {
 $ctx     = rtrim( isset( $argv[1] ) ? $argv[1] : '', '/' );
 $out     = rtrim( isset( $argv[2] ) ? $argv[2] : '', '/' );
 $version = trim( isset( $argv[3] ) ? $argv[3] : '' );
-$repo    = trim( isset( $argv[4] ) && '' !== trim( $argv[4] ) ? $argv[4] : 'DannyCarlton/ClassicPressManager' );
+$repo    = trim( isset( $argv[4] ) && '' !== trim( $argv[4] ) ? $argv[4] : 'DannyCarlton/ClassicCommand' );
 
 if ( '' === $ctx || '' === $out ) {
 	cpmd_fail( 'usage: php fetch-release.php <build folder> <output folder> [version|local] [owner/repo]' );
 }
 if ( ! is_file( $ctx . '/index.php' ) || ! is_file( $ctx . '/lib/functions.php' ) ) {
-	cpmd_fail( 'Build from the ClassicPress Manager folder (the one with index.php and the Dockerfile in it).' );
+	cpmd_fail( 'Build from the Classic Command folder (the one with index.php and the Dockerfile in it).' );
 }
 if ( is_dir( $out ) && count( (array) scandir( $out ) ) > 2 ) {
 	cpmd_fail( $out . ' is not empty.' );
@@ -138,21 +138,24 @@ if ( 'local' === $version ) {
 	$zip  = null;
 	$sig  = null;
 	$tried = array();
+	// classiccommand-X.zip from 1.3.5 on; classicpressmanager-X.zip (the first name) up to 1.3.4.
 	foreach ( array( 'v' . $version, $version ) as $tag ) {
-		$base = 'https://github.com/' . $repo . '/releases/download/' . $tag . '/classicpressmanager-' . $version . '.zip';
-		list( $zip, $why ) = cpmd_fetch( $base );
-		if ( null !== $zip ) {
-			cpmd_say( 'Downloaded ' . $base );
-			list( $sig, $why ) = cpmd_fetch( $base . '.sig' );
-			if ( null === $sig ) {
-				cpmd_fail( 'Release ' . $version . ' has a zip but its .sig could not be downloaded (' . $why . ').' );
+		foreach ( array( 'classiccommand', 'classicpressmanager' ) as $name ) {
+			$base = 'https://github.com/' . $repo . '/releases/download/' . $tag . '/' . $name . '-' . $version . '.zip';
+			list( $zip, $why ) = cpmd_fetch( $base );
+			if ( null !== $zip ) {
+				cpmd_say( 'Downloaded ' . $base );
+				list( $sig, $why ) = cpmd_fetch( $base . '.sig' );
+				if ( null === $sig ) {
+					cpmd_fail( 'Release ' . $version . ' has a zip but its .sig could not be downloaded (' . $why . ').' );
+				}
+				break 2;
 			}
-			break;
+			$tried[] = $tag . '/' . $name . ' (' . $why . ')';
 		}
-		$tried[] = $tag . ' (' . $why . ')';
 	}
 	if ( null === $zip ) {
-		cpmd_fail( 'Could not download release ' . $version . ' from ' . $repo . ': tried ' . implode( ', ', $tried ) . '. Is it published, with classicpressmanager-' . $version . '.zip attached?' );
+		cpmd_fail( 'Could not download release ' . $version . ' from ' . $repo . ': tried ' . implode( ', ', $tried ) . '. Is it published, with classiccommand-' . $version . '.zip (or classicpressmanager-' . $version . '.zip) attached?' );
 	}
 
 	$raw = base64_decode( trim( $sig ), true );
@@ -179,7 +182,13 @@ if ( 'local' === $version ) {
 	}
 	$z->close();
 	unlink( $tmpzip );
-	$pkg = is_file( $unpack . '/ClassicPressManager/index.php' ) ? $unpack . '/ClassicPressManager' : $unpack;
+	$pkg = $unpack;
+	foreach ( array( 'ClassicCommand', 'ClassicPressManager' ) as $sub ) {
+		if ( is_file( $unpack . '/' . $sub . '/index.php' ) ) {
+			$pkg = $unpack . '/' . $sub;
+			break;
+		}
+	}
 	if ( cpmd_version_of( $pkg ) !== $version ) {
 		cpmd_fail( 'The release zip holds version ' . ( cpmd_version_of( $pkg ) ? cpmd_version_of( $pkg ) : 'unknown' ) . ', not ' . $version . '.' );
 	}
@@ -192,4 +201,4 @@ if ( false === strpos( (string) @file_get_contents( $out . '/lib/update.php' ), 
 	cpmd_fail( 'Version ' . $version . ' was made before Docker support (1.3.2). Build 1.3.2 or later.' );
 }
 @mkdir( $out . '/data', 0755, true );
-cpmd_say( 'Ready: ClassicPress Manager ' . $version . '.' );
+cpmd_say( 'Ready: Classic Command ' . $version . '.' );

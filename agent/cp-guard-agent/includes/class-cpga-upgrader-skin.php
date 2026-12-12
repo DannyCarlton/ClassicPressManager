@@ -1,8 +1,8 @@
 <?php
 /**
- * ClassicPress Guard Agent: a quiet upgrader skin that passes WordPress's update
+ * Classic Command Agent: a quiet upgrader skin that passes WordPress's update
  * messages ("Downloading update…", "Unpacking the update…") to the agent's progress,
- * so ClassicPress Manager can show them while a plugin updates.
+ * so Classic Command can show them while a plugin updates.
  *
  * Loaded only after WordPress, because it extends WP_Upgrader_Skin.
  *

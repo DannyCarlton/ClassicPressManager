@@ -1,5 +1,7 @@
 # Builds the Docker image for each published release and puts it on GitHub's container
 # registry as ghcr.io/<owner>/classicpressmanager:<version> and :latest.
+# The image keeps the project's first name (ClassicPress Manager) after the rename to
+# Classic Command, so docker compose pull keeps working for existing setups.
 # The build downloads the release's zip and checks its .sig against lib/release-key.php
 # (see Dockerfile), so it needs the two files attached to the release.
 # To build an older release again: Actions > Docker image > Run workflow.
